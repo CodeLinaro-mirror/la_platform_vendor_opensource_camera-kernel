@@ -228,6 +228,9 @@ def _define_module(target, variant):
                     "drivers/cam_sensor_module/cam_hdmi_bdg_lt6911uxe/cam_hdmi_bdg_lt6911uxe_dev.c",
                     "drivers/cam_sensor_module/cam_hdmi_bdg_lt6911uxe/cam_hdmi_bdg_lt6911uxe_core.c",
                     "drivers/cam_sensor_module/hdmidp-in-uevent/msm_hdmidp_in_extcon.c",
+                    "drivers/cam_sensor_module/cam_lens_driver/cam_lens_driver_core.c",
+                    "drivers/cam_sensor_module/cam_lens_driver/cam_lens_driver_dev.c",
+                    "drivers/cam_sensor_module/cam_lens_driver/cam_lens_driver_soc.c",
                 ],
             },
             "CONFIG_SPECTRA_CUSTOM": {
