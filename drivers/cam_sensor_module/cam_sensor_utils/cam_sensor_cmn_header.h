@@ -2,6 +2,7 @@
 /*
  * Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
  * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef _CAM_SENSOR_CMN_HEADER_
@@ -51,6 +52,11 @@ enum camera_sensor_cmd_type {
 	CAMERA_SENSOR_FLASH_CMD_TYPE_WIDGET,
 	CAMERA_SENSOR_CMD_TYPE_RD_DATA,
 	CAMERA_SENSOR_FLASH_CMD_TYPE_INIT_FIRE,
+	CAMERA_SENSOR_LDM_CMD_TYPE_FW_INFO,
+	CAMERA_SENSOR_IRLED_CMD_TYPE_INIT_INFO,
+	CAMERA_SENSOR_IRLED_CMD_TYPE_FIRE_INFO,
+	CAMERA_SENSOR_IRCUT_CMD_TYPE_ON,
+	CAMERA_SENSOR_IRCUT_CMD_TYPE_OFF,
 	CAMERA_SENSOR_CMD_TYPE_MAX,
 };
 
