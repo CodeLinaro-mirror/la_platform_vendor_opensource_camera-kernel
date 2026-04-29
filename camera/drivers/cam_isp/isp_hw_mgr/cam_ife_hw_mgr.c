@@ -49,6 +49,8 @@
 #define MAX_PARAMS_FOR_IRQ_INJECT     5
 #define IRQ_INJECT_DISPLAY_BUF_LEN    4096
 
+#define CAM_IFE_MGR_DUMP_STREAM_INFO_NUM_WORDS  10
+
 typedef int (*cam_isp_irq_inject_cmd_parse_handler)(
 	struct cam_isp_irq_inject_param *irq_inject_param,
 	uint32_t param_index, char *token, bool *is_query);
@@ -15303,6 +15305,8 @@ static int cam_ife_mgr_int_cmd(void                        *hw_mgr_priv,
 	struct cam_ife_hw_mgr            *hw_mgr = hw_mgr_priv;
 	struct cam_isp_comp_record_query *query_cmd;
 	struct cam_packet                *packet;
+	struct cam_common_hw_dump_args   *ife_dump_args;
+	size_t min_len, remain_len;
 	int rc = 0;
 
 	switch (isp_hw_cmd_args->cmd_type) {
@@ -15392,6 +15396,28 @@ static int cam_ife_mgr_int_cmd(void                        *hw_mgr_priv,
 			&isp_hw_cmd_args->u.sof_ts.prev,  NULL, true);
 		break;
 	case CAM_ISP_HW_MGR_DUMP_STREAM_INFO:
+		ife_dump_args =
+			(struct cam_common_hw_dump_args *)isp_hw_cmd_args->cmd_data;
+
+		if (ife_dump_args->buf_len <= ife_dump_args->offset) {
+			CAM_WARN(CAM_ISP,
+				"IFE stream info: Dump buffer overshoot len %zu offset %zu",
+				ife_dump_args->buf_len, ife_dump_args->offset);
+			rc = -ENOSPC;
+			break;
+		}
+
+		min_len = sizeof(struct cam_common_hw_dump_header) +
+			CAM_IFE_MGR_DUMP_STREAM_INFO_NUM_WORDS * sizeof(int32_t);
+		remain_len = ife_dump_args->buf_len - ife_dump_args->offset;
+		if (remain_len < min_len) {
+			CAM_WARN(CAM_ISP,
+				"IFE stream info: Dump buffer exhaust remain %zu min %zu",
+				remain_len, min_len);
+			rc = -ENOSPC;
+			break;
+		}
+
 		rc = cam_common_user_dump_helper(
 			(void *)(isp_hw_cmd_args->cmd_data),
 			cam_ife_mgr_user_dump_stream_info, hw_mgr_ctx,
