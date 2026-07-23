@@ -23,6 +23,8 @@
 #include "cam_debug_util.h"
 #include "cam_cpas_api.h"
 
+#define RUP_CONFIG_IN_IRQ
+
 /* Timeout value in msec */
 #define IFE_CSID_TIMEOUT                               1000
 
@@ -1272,9 +1274,15 @@ static int ais_ife_csid_reserve(void *hw_priv,
 	spin_lock_irqsave(&csid_hw->lock_rup, flags);
 	csid_hw->rup_val_set |= csid_reg->rdi_reg[rdi_cfg->path]->rup_aup_mask;
 	/*rup enable */
+#ifdef RUP_CONFIG_IN_IRQ
+	cam_io_w_mb(csid_reg->rdi_reg[rdi_cfg->path]->rup_aup_mask,
+			soc_info->reg_map[0].mem_base +
+			csid_reg->cmn_reg->rup_aup_cmd_addr);
+#else
 	cam_io_w_mb(csid_hw->rup_val_set,
 			soc_info->reg_map[0].mem_base +
 			csid_reg->cmn_reg->rup_aup_cmd_addr);
+#endif
 	spin_unlock_irqrestore(&csid_hw->lock_rup, flags);
 
 disable_csi2:
@@ -2084,6 +2092,25 @@ handle_fatal_error:
 	}
 
 	/* rup aup irq */
+#ifdef RUP_CONFIG_IN_IRQ
+	spin_lock_irqsave(&csid_hw->lock_rup, flags);
+	for (i = 0; i < csid_reg->cmn_reg->num_rdis; i++) {
+		path_data = (struct ais_ife_csid_path_cfg *)
+			&csid_hw->rdi_cfg[i];
+		if ((irq_status[CSID_IRQ_STATUS_RDI0 + i] &
+			CSID_PATH_INFO_INPUT_SOF) &&
+			!path_data->init_frame_drop) {
+			rup_mask |= csid_reg->rdi_reg[i]->rup_aup_mask;
+		}
+	}
+	rup_mask = rup_mask & csid_hw->rup_val_set;
+	if (rup_mask) {
+		cam_io_w_mb(rup_mask,
+				soc_info->reg_map[0].mem_base +
+				csid_reg->cmn_reg->rup_aup_cmd_addr);
+	}
+	spin_unlock_irqrestore(&csid_hw->lock_rup, flags);
+#else
 	spin_lock_irqsave(&csid_hw->lock_rup, flags);
 	rup_mask = csid_hw->rup_val_set;
 	spin_unlock_irqrestore(&csid_hw->lock_rup, flags);
@@ -2096,6 +2123,7 @@ handle_fatal_error:
 			AIS_IFE_MSG_CSID_RUP_DONE,
 			irq_status, timestamp, rup_mask);
 	}
+#endif
 
 	if (fatal_err_detected) {
 		uint64_t timestamp;
