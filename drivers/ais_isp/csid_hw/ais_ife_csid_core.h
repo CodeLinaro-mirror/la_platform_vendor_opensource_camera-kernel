@@ -550,6 +550,7 @@ struct ais_csid_irq_event {
 	int rdi_num;
 	enum ais_ife_csid_irq_event event;
 	struct cam_hw_info * vfe_hw;
+	uint32_t trigger_sof;
 	int status_cnt;
 	uint32_t* status;
 };

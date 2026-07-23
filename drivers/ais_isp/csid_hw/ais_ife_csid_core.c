@@ -2079,9 +2079,26 @@ handle_fatal_error:
 	irq_event.status_cnt = CSID_IRQ_STATUS_MAX;
 	irq_event.status = irq_status;
 
+	for (i = 0; i < csid_reg->cmn_reg->num_rdis; i++) {
+		path_data = (struct ais_ife_csid_path_cfg *)
+			&csid_hw->rdi_cfg[i];
+		if ((irq_status[CSID_IRQ_STATUS_RDI0 + i] & CSID_PATH_INFO_INPUT_SOF) &&
+			(path_data->state == AIS_ISP_RESOURCE_STATE_STREAMING) &&
+			(!path_data->init_frame_drop)) {
+			rup_mask |= csid_reg->rdi_reg[i]->rup_aup_mask;
+			irq_event.trigger_sof |= BIT(i);
+		}
+	}
+
+	CAM_DBG(CAM_ISP, "CSID%d rup_mask = 0x%x, trigger_sof = 0x%x",
+					csid_hw->hw_intf->hw_idx,
+					rup_mask, irq_event.trigger_sof);
+
 	/* SOF irq trigger */
-	irq_event.event = AIS_CSID_IRQ_EVENT_SOF;
-	csid_hw->irq_event_cb(&irq_event);
+	if (irq_event.trigger_sof) {
+		irq_event.event = AIS_CSID_IRQ_EVENT_SOF;
+		csid_hw->irq_event_cb(&irq_event);
+	}
 
 	/* buffer done trigger */
 	if (irq_status[CSID_IRQ_BUF_DONE] &&
@@ -2094,15 +2111,6 @@ handle_fatal_error:
 	/* rup aup irq */
 #ifdef RUP_CONFIG_IN_IRQ
 	spin_lock_irqsave(&csid_hw->lock_rup, flags);
-	for (i = 0; i < csid_reg->cmn_reg->num_rdis; i++) {
-		path_data = (struct ais_ife_csid_path_cfg *)
-			&csid_hw->rdi_cfg[i];
-		if ((irq_status[CSID_IRQ_STATUS_RDI0 + i] &
-			CSID_PATH_INFO_INPUT_SOF) &&
-			!path_data->init_frame_drop) {
-			rup_mask |= csid_reg->rdi_reg[i]->rup_aup_mask;
-		}
-	}
 	rup_mask = rup_mask & csid_hw->rup_val_set;
 	if (rup_mask) {
 		cam_io_w_mb(rup_mask,
@@ -2292,17 +2300,6 @@ handle_fatal_error:
 					rdi_reg->csid_rdi_ctrl_addr);
 
 				path_data->init_frame_drop = 0;
-
-				if (!(csid_hw->csid_debug &
-					CSID_DEBUG_ENABLE_SOF_IRQ)) {
-					val = cam_io_r_mb(
-					soc_info->reg_map[0].mem_base +
-					rdi_reg->csid_rdi_irq_mask_addr);
-					val &= ~(CSID_PATH_INFO_INPUT_SOF);
-					cam_io_w_mb(val,
-					soc_info->reg_map[0].mem_base +
-					rdi_reg->csid_rdi_irq_mask_addr);
-				}
 			}
 		}
 

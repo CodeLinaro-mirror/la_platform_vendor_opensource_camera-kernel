@@ -2146,8 +2146,7 @@ static int ais_vfe_sof_done(struct ais_csid_irq_event *irq_event)
 	core_info = (struct ais_vfe_hw_core_info *)vfe_hw->core_info;
 
 	for (i = 0; i < irq_event->rdi_num; i++) {
-		if (!(irq_event->status[CSID_IRQ_STATUS_RDI0 + i] &
-				CSID_PATH_INFO_INPUT_SOF))
+		if (!(irq_event->trigger_sof & BIT(i)))
 			continue;
 
 		work_data.path |= 0x1 << i;
