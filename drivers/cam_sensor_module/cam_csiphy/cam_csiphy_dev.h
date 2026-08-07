@@ -209,6 +209,7 @@ struct csiphy_reg_parms_t {
 	uint32_t csiphy_reset_enter_array_size;
 	uint32_t csiphy_reset_exit_array_size;
 	uint32_t csiphy_2ph_config_array_size;
+	uint32_t csiphy_2ph_hs_config_array_size;
 	uint32_t csiphy_3ph_config_array_size;
 	uint32_t csiphy_2ph_3ph_config_array_size;
 	uint32_t csiphy_2ph_combo_config_array_size;
@@ -316,6 +317,7 @@ struct csiphy_ctrl_t {
 	struct csiphy_reg_t *csiphy_lane_config_reg;
 	struct bist_reg_settings_t *csiphy_bist_reg;
 	struct csiphy_reg_t *csiphy_2ph_reg;
+	struct csiphy_reg_t *csiphy_2ph_hs_reg;
 	struct csiphy_reg_t *csiphy_2ph_combo_mode_reg;
 	struct csiphy_reg_t *csiphy_3ph_reg;
 	struct csiphy_reg_t *csiphy_3ph_combo_reg;
@@ -364,6 +366,7 @@ struct cam_csiphy_param {
 	struct csiphy_hdl_tbl            hdl_data;
 	struct cam_csiphy_tz_secure_info secure_info;
 	bool                             secure_info_updated;
+	uint8_t                          force_hs_mode;
 };
 
 struct csiphy_work_queue {
