@@ -21,6 +21,7 @@ project_configs = select({
     ":no_project": [],
     ":shikra": shikra_configs,
     ":sa2390": shikra_configs,
+    ":shikra_tiny": shikra_configs,
 })
 
 """
