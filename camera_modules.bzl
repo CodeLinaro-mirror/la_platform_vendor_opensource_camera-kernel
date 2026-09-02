@@ -83,7 +83,7 @@ def _define_module(target, variant):
     # Kernel build target
     # For shikra and holi, use msm_kernel_build for perf variant and kernel_aarch64_consolidate for consolidate variant
     # For other platforms, use the standard naming convention
-    if target in ["holi", "shikra"]:
+    if target in ["holi", "shikra", "shikra_tiny"]:
         kernel_build = select({
             "//build/kernel/kleaf:socrepo_true": "//soc-repo:{}_base_kernel".format(tv),
             "//build/kernel/kleaf:socrepo_false": "//msm-kernel:{}".format(tv),
