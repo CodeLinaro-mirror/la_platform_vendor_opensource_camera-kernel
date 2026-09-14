@@ -658,6 +658,7 @@ struct cam_csiphy_info {
 	__u8     secure_mode;
 	__u64    settle_time;
 	__u64    data_rate;
+	__u8     force_hs_mode;
 } __attribute__((packed));
 
 /**

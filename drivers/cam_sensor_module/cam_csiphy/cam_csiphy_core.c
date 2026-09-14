@@ -1336,6 +1336,7 @@ int32_t cam_csiphy_config_dev(struct csiphy_device *csiphy_dev,
 	int          max_lanes = 0;
 	uint16_t     settle_cnt = 0;
 	uint8_t      skew_cal_enable = 0;
+	uint8_t      force_hs_mode_enable = 0;
 	uint64_t     intermediate_var;
 	int          index;
 	void __iomem *csiphybase;
@@ -1364,7 +1365,7 @@ int32_t cam_csiphy_config_dev(struct csiphy_device *csiphy_dev,
 
 	if (csiphy_dev->csiphy_info[index].csiphy_3phase)
 		is_3phase = true;
-
+	force_hs_mode_enable = csiphy_dev->csiphy_info[index].force_hs_mode;
 	csiphy_reg = csiphy_dev->ctrl_reg->csiphy_reg;
 	if (csiphy_dev->combo_mode) {
 		/* for CPHY(3Phase) or DPHY(2Phase) combo mode selection */
@@ -1418,6 +1419,11 @@ int32_t cam_csiphy_config_dev(struct csiphy_device *csiphy_dev,
 				"2PHASE Non combo mode reg array selected");
 			reg_array = csiphy_dev->ctrl_reg->csiphy_2ph_reg;
 			cfg_size = csiphy_reg->csiphy_2ph_config_array_size;
+			if (force_hs_mode_enable && csiphy_dev->ctrl_reg->csiphy_2ph_hs_reg) {
+				CAM_WARN(CAM_CSIPHY, "Enabled HS mode");
+				reg_array = csiphy_dev->ctrl_reg->csiphy_2ph_hs_reg;
+				cfg_size = csiphy_reg->csiphy_2ph_hs_config_array_size;
+			}
 			max_lanes = MAX_LANES;
 		}
 	}
@@ -1448,6 +1454,11 @@ int32_t cam_csiphy_config_dev(struct csiphy_device *csiphy_dev,
 			cam_io_w_mb(lane_enable, csiphybase + reg_array[i].reg_addr);
 		break;
 		case CSIPHY_DEFAULT_PARAMS:
+			if (reg_array[i].reg_addr == 0x0E14) {
+				CAM_WARN(CAM_CSIPHY, "0x0E14  -> 0x%x", reg_array[i].reg_data);
+			} else if (reg_array[i].reg_addr == 0x0E24) {
+				CAM_WARN(CAM_CSIPHY, "0x0E24  -> 0x%x", reg_array[i].reg_data);
+			}
 			cam_io_w_mb(reg_array[i].reg_data, csiphybase + reg_array[i].reg_addr);
 		break;
 		case CSIPHY_SETTLE_CNT_LOWER_BYTE:
@@ -1583,6 +1594,8 @@ static int32_t cam_csiphy_external_cmd(struct csiphy_device *csiphy_dev,
 			cam_cmd_csiphy_info.settle_time;
 		csiphy_dev->csiphy_info[index].data_rate =
 			cam_cmd_csiphy_info.data_rate;
+		csiphy_dev->csiphy_info[index].force_hs_mode =
+			cam_cmd_csiphy_info.force_hs_mode;
 
 		lane_assign = csiphy_dev->csiphy_info[index].lane_assign;
 		lane_cnt = csiphy_dev->csiphy_info[index].lane_cnt;
