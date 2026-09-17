@@ -369,11 +369,11 @@ static int ais_ife_csid_disable_hw(struct ais_ife_csid_hw *csid_hw)
 	csid_reg = csid_hw->csid_info->csid_reg;
 	top_reg  = csid_reg->top_reg;
 
-	CAM_DBG(CAM_ISP, "Calling Global Reset");
+	CAM_INFO(CAM_ISP, "Calling Global Reset");
 	ais_ife_csid_global_reset(csid_hw);
-	CAM_DBG(CAM_ISP, "Global Reset Done");
+	CAM_INFO(CAM_ISP, "Global Reset Done");
 
-	CAM_DBG(CAM_ISP, "CSID:%d De-init CSID HW",
+	CAM_INFO(CAM_ISP, "CSID:%d De-init CSID HW",
 		csid_hw->hw_intf->hw_idx);
 
 	/*disable the top IRQ interrupt */
@@ -430,7 +430,7 @@ static int ais_ife_csid_enable_csi2(
 
 	csid_reg = csid_hw->csid_info->csid_reg;
 	soc_info = &csid_hw->hw_info->soc_info;
-	CAM_DBG(CAM_ISP, "CSID:%d count:%d config csi2 rx",
+	CAM_INFO(CAM_ISP, "E CSID:%d count:%d config csi2 rx",
 		csid_hw->hw_intf->hw_idx, csid_hw->csi2_cfg_cnt);
 
 	/* overflow check before increment */
@@ -521,7 +521,7 @@ static int ais_ife_csid_disable_csi2(struct ais_ife_csid_hw *csid_hw)
 
 	csid_reg = csid_hw->csid_info->csid_reg;
 	soc_info = &csid_hw->hw_info->soc_info;
-	CAM_DBG(CAM_ISP, "CSID:%d cnt : %d Disable csi2 rx",
+	CAM_INFO(CAM_ISP, "CSID:%d cnt : %d Disable csi2 rx",
 		csid_hw->hw_intf->hw_idx, csid_hw->csi2_cfg_cnt);
 
 	if (csid_hw->csi2_cfg_cnt)
@@ -905,7 +905,7 @@ static int ais_ife_csid_enable_rdi_path(
 
 	/*resume at frame boundary */
 	if (!path_data->init_frame_drop) {
-		CAM_DBG(CAM_ISP, "Start RDI:%d path", id);
+		CAM_INFO(CAM_ISP, "Start RDI:%d path", id);
 		cam_io_w_mb(AIS_CSID_RESUME_AT_FRAME_BOUNDARY,
 				soc_info->reg_map[0].mem_base +
 				csid_reg->rdi_reg[id]->csid_rdi_ctrl_addr);
@@ -954,7 +954,7 @@ static int ais_ife_csid_disable_rdi_path(
 		return -EINVAL;
 	}
 
-	CAM_DBG(CAM_ISP, "CSID:%d RDI:%d",
+	CAM_INFO(CAM_ISP, "CSID:%d RDI:%d",
 		csid_hw->hw_intf->hw_idx, id);
 
 	/* Halt the RDI path */
@@ -1136,7 +1136,9 @@ static int ais_ife_csid_force_reset(void *hw_priv,
 {
 	struct ais_ife_csid_hw          *csid_hw;
 	struct cam_hw_info              *csid_hw_info;
+	const struct ais_ife_csid_reg_offset  *csid_reg;
 	int rc = 0;
+	int i = 0;
 
 	if (!hw_priv) {
 		CAM_ERR(CAM_ISP, "CSID:Invalid args");
@@ -1145,12 +1147,16 @@ static int ais_ife_csid_force_reset(void *hw_priv,
 
 	csid_hw_info = (struct cam_hw_info  *)hw_priv;
 	csid_hw = (struct ais_ife_csid_hw   *)csid_hw_info->core_info;
+	csid_reg = csid_hw->csid_info->csid_reg;
 
 	mutex_lock(&csid_hw->hw_info->hw_mutex);
 
 	/* Disable CSID HW if necessary */
 	if (csid_hw_info->open_count) {
 		csid_hw_info->open_count = 1;
+
+		for (i = 0; i < csid_reg->cmn_reg->num_rdis; i++)
+			ais_ife_csid_disable_csi2(csid_hw);
 
 		CAM_DBG(CAM_ISP, "Disabling CSID Hw");
 		rc = ais_ife_csid_disable_hw(csid_hw);
@@ -1247,7 +1253,7 @@ static int ais_ife_csid_reserve(void *hw_priv,
 		goto end;
 	}
 
-	CAM_DBG(CAM_ISP, "CSID:%d res path :%d",
+	CAM_INFO(CAM_ISP, "CSID:%d res path :%d",
 		csid_hw->hw_intf->hw_idx, rdi_cfg->path);
 
 	rc = ais_ife_csid_enable_csi2(csid_hw, &rdi_cfg->csi_cfg);
@@ -1332,10 +1338,10 @@ static int ais_ife_csid_release(void *hw_priv,
 		goto end;
 	}
 
-	CAM_DBG(CAM_ISP, "De-Init RDI Path: %d", rdi_deinit->path);
+	CAM_INFO(CAM_ISP, "De-Init RDI Path: %d", rdi_deinit->path);
 	rc = ais_ife_csid_deinit_rdi_path(csid_hw, rdi_deinit->path);
 
-	CAM_DBG(CAM_ISP, "De-Init ife_csid");
+	CAM_INFO(CAM_ISP, "De-Init ife_csid");
 	rc |= ais_ife_csid_disable_csi2(csid_hw);
 
 	CAM_DBG(CAM_ISP, "Exit");
@@ -1399,7 +1405,7 @@ static int ais_ife_csid_deinit_hw(void *hw_priv,
 	ais_ife_csid_path_reset(csid_hw, deinit->path);
 
 	/* Disable CSID HW */
-	CAM_DBG(CAM_ISP, "Disabling CSID Hw");
+	CAM_INFO(CAM_ISP, "Disabling CSID Hw");
 	rc = ais_ife_csid_disable_hw(csid_hw);
 
 	mutex_unlock(&csid_hw->hw_info->hw_mutex);
@@ -1441,7 +1447,7 @@ static int ais_ife_csid_start(void *hw_priv, void *start_args,
 	csid_hw->sof_irq_triggered = false;
 	csid_hw->irq_debug_cnt = 0;
 
-	CAM_DBG(CAM_ISP, "CSID:%d res_id:%d",
+	CAM_INFO(CAM_ISP, "CSID:%d res_id:%d",
 		csid_hw->hw_intf->hw_idx, start_cmd->path);
 
 	rc = ais_ife_csid_enable_rdi_path(csid_hw, start_cmd);
@@ -1481,7 +1487,7 @@ static int ais_ife_csid_stop(void *hw_priv,
 		goto end;
 	}
 
-	CAM_DBG(CAM_ISP, "CSID:%d RDI %d",
+	CAM_INFO(CAM_ISP, "CSID:%d RDI %d",
 		csid_hw->hw_intf->hw_idx,
 		stop_cmd->path);
 
@@ -1931,7 +1937,7 @@ static irqreturn_t ais_ife_csid_irq(int irq_num, void *data)
 
 	csid_hw = (struct ais_ife_csid_hw *)data;
 	if (csid_hw->device_enabled == 0) {
-		CAM_DBG(CAM_ISP, "CSID %d IRQ trigger, but device is disabled",
+		CAM_INFO(CAM_ISP, "CSID %d IRQ trigger, but device is disabled",
 				csid_hw->hw_intf->hw_idx);
 		return IRQ_HANDLED;
 	}
@@ -2010,7 +2016,7 @@ static irqreturn_t ais_ife_csid_irq(int irq_num, void *data)
 
 	if (irq_status[CSID_IRQ_STATUS_TOP] &
 		BIT(csid_reg->csi2_reg->csi2_rst_done_shift_val)) {
-		CAM_DBG(CAM_ISP, "csi rx reset complete");
+		CAM_INFO(CAM_ISP, "csi rx reset complete");
 		complete(&csid_hw->csid_csi2_complete);
 	}
 
