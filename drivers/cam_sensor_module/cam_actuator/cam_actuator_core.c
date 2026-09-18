@@ -434,6 +434,7 @@ int32_t cam_actuator_i2c_pkt_parse(struct cam_actuator_ctrl_t *a_ctrl,
 	size_t   remain_len = 0;
 	uint32_t *offset = NULL;
 	uint32_t *cmd_buf = NULL;
+	uint32_t *cmd_buf_local = NULL;
 	uintptr_t generic_ptr;
 	uintptr_t generic_pkt_ptr;
 	struct common_header      *cmm_hdr = NULL;
@@ -545,14 +546,22 @@ int32_t cam_actuator_i2c_pkt_parse(struct cam_actuator_ctrl_t *a_ctrl,
 			}
 			remain_len = len_of_buff - cmd_desc[i].offset;
 			cmd_buf += cmd_desc[i].offset / sizeof(uint32_t);
-			cmm_hdr = (struct common_header *)cmd_buf;
+
+			cam_common_mem_kdup((void **)&cmd_buf_local, cmd_buf, total_cmd_buf_in_bytes);
+			if (!cmd_buf_local) {
+				CAM_ERR(CAM_ACTUATOR, "Alloc and copy fail");
+				rc = -EINVAL;
+				goto end;
+			}
+
+			cmm_hdr = (struct common_header *)cmd_buf_local;
 
 			switch (cmm_hdr->cmd_type) {
 			case CAMERA_SENSOR_CMD_TYPE_I2C_INFO:
 				CAM_DBG(CAM_ACTUATOR,
 					"Received slave info buffer");
 				rc = cam_actuator_slaveInfo_pkt_parser(
-					a_ctrl, cmd_buf, remain_len);
+					a_ctrl, cmd_buf_local, remain_len);
 				if (rc < 0) {
 					CAM_ERR(CAM_ACTUATOR,
 					"Failed to parse slave info: %d", rc);
@@ -565,7 +574,7 @@ int32_t cam_actuator_i2c_pkt_parse(struct cam_actuator_ctrl_t *a_ctrl,
 				CAM_DBG(CAM_ACTUATOR,
 					"Received power settings buffer");
 				rc = cam_sensor_update_power_settings(
-					cmd_buf,
+					cmd_buf_local,
 					total_cmd_buf_in_bytes,
 					power_info, remain_len);
 				if (rc) {
@@ -812,6 +821,7 @@ int32_t cam_actuator_i2c_pkt_parse(struct cam_actuator_ctrl_t *a_ctrl,
 	}
 
 end:
+	cam_common_mem_free(cmd_buf_local);
 	cam_common_mem_free(csl_packet);
 put_buf:
 	cam_mem_put_cpu_buf(config.packet_handle);

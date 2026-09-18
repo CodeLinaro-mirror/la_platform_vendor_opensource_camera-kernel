@@ -927,6 +927,8 @@ static int32_t cam_eeprom_init_pkt_parser(struct cam_eeprom_ctrl_t *e_ctrl,
 	struct cam_cmd_buf_desc        *cmd_desc = NULL;
 	uint32_t                       *offset = NULL;
 	uint32_t                       *cmd_buf = NULL;
+	uint32_t                       *cmd_buf_local = NULL;
+	uint32_t                       *cmd_buf_local_head = NULL;
 	uintptr_t                        generic_pkt_addr;
 	size_t                          pkt_len = 0;
 	size_t                          remain_len = 0;
@@ -988,6 +990,15 @@ static int32_t cam_eeprom_init_pkt_parser(struct cam_eeprom_ctrl_t *e_ctrl,
 		remain_len = pkt_len - cmd_desc[i].offset;
 		cmd_buf += cmd_desc[i].offset / sizeof(uint32_t);
 
+		cam_common_mem_kdup((void **)&cmd_buf_local, cmd_buf, total_cmd_buf_in_bytes);
+
+		if (!cmd_buf_local) {
+			CAM_ERR(CAM_EEPROM, "Alloc and copy fail");
+			goto end;
+		}
+
+		cmd_buf_local_head = cmd_buf_local;
+
 		if (total_cmd_buf_in_bytes > remain_len) {
 			CAM_ERR(CAM_EEPROM, "Not enough buffer for command");
 			rc = -EINVAL;
@@ -1001,10 +1012,10 @@ static int32_t cam_eeprom_init_pkt_parser(struct cam_eeprom_ctrl_t *e_ctrl,
 				rc = -EINVAL;
 				goto end;
 			}
-			cmm_hdr = (struct common_header *)cmd_buf;
+			cmm_hdr = (struct common_header *)cmd_buf_local;
 			switch (cmm_hdr->cmd_type) {
 			case CAMERA_SENSOR_CMD_TYPE_I2C_INFO:
-				i2c_info = (struct cam_cmd_i2c_info *)cmd_buf;
+				i2c_info = (struct cam_cmd_i2c_info *)cmd_buf_local;
 				if ((remain_len - processed_cmd_buf_in_bytes) <
 					sizeof(struct cam_cmd_i2c_info)) {
 					CAM_ERR(CAM_EEPROM, "Not enough buf");
@@ -1022,24 +1033,24 @@ static int32_t cam_eeprom_init_pkt_parser(struct cam_eeprom_ctrl_t *e_ctrl,
 
 				map[num_map + 1].saddr = i2c_info->slave_addr;
 				rc = cam_eeprom_update_slaveInfo(e_ctrl,
-					cmd_buf);
+					cmd_buf_local);
 				cmd_length_in_bytes =
 					sizeof(struct cam_cmd_i2c_info);
 				processed_cmd_buf_in_bytes +=
 					cmd_length_in_bytes;
-				cmd_buf += cmd_length_in_bytes/
+				cmd_buf_local += cmd_length_in_bytes/
 					sizeof(uint32_t);
 				break;
 			case CAMERA_SENSOR_CMD_TYPE_PWR_UP:
 			case CAMERA_SENSOR_CMD_TYPE_PWR_DOWN:
 				cmd_length_in_bytes = total_cmd_buf_in_bytes;
-				rc = cam_sensor_update_power_settings(cmd_buf,
+				rc = cam_sensor_update_power_settings(cmd_buf_local,
 					cmd_length_in_bytes, power_info,
 					(remain_len -
 					processed_cmd_buf_in_bytes));
 				processed_cmd_buf_in_bytes +=
 					cmd_length_in_bytes;
-				cmd_buf += cmd_length_in_bytes/
+				cmd_buf_local += cmd_length_in_bytes/
 					sizeof(uint32_t);
 				if (rc) {
 					CAM_ERR(CAM_EEPROM, "Failed");
@@ -1051,14 +1062,14 @@ static int32_t cam_eeprom_init_pkt_parser(struct cam_eeprom_ctrl_t *e_ctrl,
 			case CAMERA_SENSOR_CMD_TYPE_WAIT:
 				num_map++;
 				rc = cam_eeprom_parse_memory_map(
-					&e_ctrl->cal_data, cmd_buf,
+					&e_ctrl->cal_data, cmd_buf_local,
 					total_cmd_buf_in_bytes,
 					&cmd_length_in_bytes, &num_map,
 					(remain_len -
 					processed_cmd_buf_in_bytes));
 				processed_cmd_buf_in_bytes +=
 					cmd_length_in_bytes;
-				cmd_buf += cmd_length_in_bytes/sizeof(uint32_t);
+				cmd_buf_local += cmd_length_in_bytes/sizeof(uint32_t);
 				break;
 			default:
 				CAM_ERR(CAM_EEPROM, "Invalid cmd_type 0x%x",
@@ -1068,12 +1079,16 @@ static int32_t cam_eeprom_init_pkt_parser(struct cam_eeprom_ctrl_t *e_ctrl,
 			}
 		}
 		e_ctrl->cal_data.num_map = num_map + 1;
+		cam_common_mem_free(cmd_buf_local_head);
+		cmd_buf_local = NULL;
+		cmd_buf_local_head = NULL;
 		cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
 	}
 	return rc;
 
 end:
 	cam_mem_put_cpu_buf(cmd_desc[i].mem_handle);
+	cam_common_mem_free(cmd_buf_local_head);
 	return rc;
 }
 
