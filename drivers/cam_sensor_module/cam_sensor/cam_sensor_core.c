@@ -91,6 +91,7 @@ static int cam_sensor_update_req_mgr(
 	bool external_trigger)
 {
 	int rc = 0;
+	uint32_t offset;
 	struct cam_req_mgr_add_request add_req;
 
 	memset(&add_req, 0, sizeof(add_req));
@@ -100,6 +101,22 @@ static int cam_sensor_update_req_mgr(
 	CAM_DBG(CAM_SENSOR, " Rxed Req Id: %llu",
 		csl_packet->header.request_id);
 	add_req.dev_hdl = s_ctrl->bridge_intf.device_hdl;
+
+	/*
+	 * Request the CCI GPIO fsync queue be armed at EOF (see
+	 * cam_sensor_apply_fsync_eof). Only for CCI_MASTER requests carrying
+	 * fresh or cache-reused fsync data.
+	 */
+	offset = csl_packet->header.request_id % MAX_PER_FRAME_ARRAY;
+	if (s_ctrl->io_master_info.master_type == CCI_MASTER &&
+		((s_ctrl->per_frame_fsync &&
+		  s_ctrl->per_frame_fsync[offset].is_valid &&
+		  s_ctrl->per_frame_fsync[offset].request_id ==
+			  (int64_t)csl_packet->header.request_id) ||
+		 s_ctrl->has_sync_cfg)) {
+		add_req.eof_extra_apply = true;
+	}
+
 	if (s_ctrl->bridge_intf.crm_cb &&
 		s_ctrl->bridge_intf.crm_cb->add_req) {
 		rc = s_ctrl->bridge_intf.crm_cb->add_req(&add_req);
@@ -2532,6 +2549,37 @@ EXIT_RESTORE:
 	return rc;
 }
 
+/*
+ * Arms the CCI GPIO fsync queue at EOF. Called by CRM's eof_extra_apply
+ * dispatch, separately from the normal SOF apply. Must not touch I2C lists,
+ * last_applied_req, or applied_timestamp - those are owned by the SOF path.
+ */
+static int32_t cam_sensor_apply_fsync_eof(struct cam_sensor_ctrl_t *s_ctrl,
+	int64_t req_id)
+{
+	int32_t rc;
+	int64_t next_req_id = req_id + 1;
+
+	if (s_ctrl->io_master_info.master_type != CCI_MASTER)
+		return 0;
+
+	/*
+	 * Arm frame N+1's queue at EOF of frame N, so the CCI WAIT_SYNC has the
+	 * whole vertical-blanking window as margin before N+1's SOF (arming at
+	 * N+1's own SOF was too late - the target line was already passing).
+	 * N+1's blob is normally already decoded by now (pipeline_delay=2);
+	 * cam_sensor_fsync_apply() exact-matches req_id and falls back to the
+	 * has_sync_cfg cache if not, so this never uses stale/garbage data.
+	 */
+	rc = cam_sensor_fsync_apply(s_ctrl, next_req_id);
+	if (rc < 0)
+		CAM_ERR(CAM_SENSOR,
+			"fsync EOF re-arm failed for req %lld rc=%d",
+			next_req_id, rc);
+
+	return rc;
+}
+
 int32_t cam_sensor_apply_request(struct cam_req_mgr_apply_request *apply)
 {
 	int32_t rc = 0;
@@ -2549,6 +2597,10 @@ int32_t cam_sensor_apply_request(struct cam_req_mgr_apply_request *apply)
 		CAM_ERR(CAM_SENSOR, "Device data is NULL");
 		return -EINVAL;
 	}
+
+	/* EOF callback: fsync queue re-arm only, no normal apply accounting. */
+	if (apply->trigger_point == CAM_TRIGGER_POINT_EOF)
+		return cam_sensor_apply_fsync_eof(s_ctrl, apply->request_id);
 
 	if ((apply->recovery) && (apply->request_id > 0)) {
 		if (apply->request_id <= s_ctrl->last_applied_req) {
@@ -2761,7 +2813,7 @@ static void cam_sensor_handle_cid_info_evt(struct cam_sensor_ctrl_t *s_ctrl,
 		s_ctrl->csid_cid_vc = evt_data->u.cid_sync_info.vc;
 		s_ctrl->csid_cid_dt = evt_data->u.cid_sync_info.dt;
 		s_ctrl->csid_cid_valid = true;
-		CAM_INFO(CAM_SENSOR,
+		CAM_DBG(CAM_SENSOR,
 			"[%s] received CID:%d for vc:%d dt:%d from ISP/CSID",
 			s_ctrl->sensor_name, s_ctrl->csid_cid,
 			s_ctrl->csid_cid_vc, s_ctrl->csid_cid_dt);
@@ -3019,15 +3071,16 @@ int cam_sensor_external_trigger(struct cam_req_mgr_extern_trigger *external_trig
 		s_ctrl->sensor_name, s_ctrl->soc_info.index,
 		s_ctrl->last_applied_req, external_trigger->req_id);
 
-	mutex_lock(&(s_ctrl->cam_sensor_mutex));
-	if (s_ctrl->io_master_info.master_type == CCI_MASTER) {
-		rc = cam_sensor_fsync_apply(s_ctrl, external_trigger->req_id);
-		if (rc < 0)
-			CAM_ERR(CAM_SENSOR,
-				"[%s] fsync apply failed rc=%d req_id=%lld",
-				s_ctrl->sensor_name, rc, external_trigger->req_id);
-	}
-	mutex_unlock(&(s_ctrl->cam_sensor_mutex));
+	/*
+	 * The CCI GPIO fsync queue is no longer armed here. This callback runs
+	 * on the SOF apply path, i.e. right before the very SOF whose WAIT_SYNC
+	 * line target it must watch - on hardware a marker anchored near the
+	 * frame's first active line fired ~454us early, consistent with the
+	 * WAIT_SYNC unit appearing already-satisfied when armed that close to
+	 * its own target frame. The arm now happens at EOF of the previous
+	 * frame instead (cam_sensor_apply_fsync_eof), which gives WAIT_SYNC the
+	 * full vertical-blanking interval of margin.
+	 */
 
 	return rc;
 }

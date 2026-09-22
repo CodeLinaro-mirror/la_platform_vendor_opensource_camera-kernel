@@ -217,7 +217,7 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 				slot->cmd_buf[0].cmd_count, idx,
 				s_ctrl->last_updated_req);
 		} else {
-			CAM_INFO(CAM_SENSOR,
+			CAM_DBG(CAM_SENSOR,
 				"SYNC_INFO: SENSOR [%s] is not on CCI master, "
 				"do not trigger SYNC CFG!", s_ctrl->sensor_name);
 		}
@@ -240,15 +240,12 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 		bool published = false;
 
 		/*
-		 * Reject any line_to_trigger above the active mode's
-		 * output height. The CCI sync-timer's line counter cannot resolve
-		 * a WAIT_SYNC target past the sensor's real per-frame line count
-		 * (on-device: measured a hard freeze at line 2163 in a mode whose
-		 * negotiated height is 2160) - a WAIT_SYNC(line) that never
-		 * resolves parks the CCI GPIO sequencer forever, with no timeout
-		 * able to recover it. Validating here catches an out-of-range
-		 * request before it reaches the queue builder, instead of letting
-		 * it hang indefinitely on real hardware.
+		 * Reject any line_to_trigger above the active mode's output
+		 * height. The CCI line counter cannot resolve a WAIT_SYNC target
+		 * past the sensor's real per-frame line count (on-device: hard
+		 * freeze at line 2163 in a 2160-height mode), and an unresolved
+		 * WAIT_SYNC parks the GPIO sequencer forever with no timeout
+		 * recovery. Catch it here, before the queue builder.
 		 */
 		for (t = 0; t < num_timers; t++) {
 			struct cci_gpio_timing_schema *val_schema =
@@ -350,7 +347,7 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 	s_ctrl->sync_cfg = *sync_info;
 	s_ctrl->has_sync_cfg = true;
 
-	CAM_INFO(CAM_SENSOR,
+	CAM_DBG(CAM_SENSOR,
 		 "SYNC_INFO: decode OK - mode=%d num_timers=%u req_id=%lld "
 		 "cached into per_frame_fsync[%u]",
 		 sync_info->operational_mode,
@@ -364,12 +361,16 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 {
 	uint32_t idx = req_id % MAX_PER_FRAME_ARRAY;
+	uint32_t prev_idx = (req_id >= 1) ?
+		(uint32_t)((req_id - 1) % MAX_PER_FRAME_ARRAY) : 0;
+	bool prev_valid = (req_id >= 1);
 	struct cam_sensor_fsync_slot *slot;
 	struct cam_sensor_cci_client *cci_client;
-	struct cci_sync_info *sync_info;
+	struct cci_sync_info *sync_info = NULL;
 	struct cam_cci_gpio_cmd_buf *cmd_buf;
-	bool from_ring_slot = false;
 	bool rebuild_cmd_buf = false;
+	const char *src = "cache";
+	int64_t src_req_id = -1;
 	int rc = 0;
 
 	if (!s_ctrl->per_frame_fsync) {
@@ -380,22 +381,44 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 
 	slot = &s_ctrl->per_frame_fsync[idx];
 
-	if (slot->is_valid && slot->request_id == req_id) {
-		from_ring_slot = true;
-	} else if (!s_ctrl->has_sync_cfg) {
-		/* No fresh blob for this req_id and no cached fallback either. */
+	/*
+	 * Per-frame line resolution. The CRM arms req_id at EOF of frame
+	 * (req_id-1). At that instant the app's blob for req_id itself has NOT
+	 * been decoded yet (it lands ~one frame later, at ~SOF of req_id's
+	 * frame), but the blob for (req_id-1) is reliably present (decoded at
+	 * ~SOF of the arming frame, EOF-margin 20+ ms on hardware).
+	 *
+	 * So resolve the line DETERMINISTICALLY from the (req_id-1) ring slot,
+	 * matched by exact request_id (never "newest decoded wins", which races
+	 * across the concurrent CSL decode threads). This yields a uniform
+	 * one-frame offset on every frame - no priming-vs-steady-state anomaly -
+	 * which the app compensates with a fixed schedule authoring (visible
+	 * frame f fires the line the app placed in request f-1). Exact-req_id and
+	 * has_sync_cfg are kept only as fallbacks for the fixed-line/manual case
+	 * where the app is not changing the line per frame.
+	 */
+	if (prev_valid &&
+	    s_ctrl->per_frame_fsync[prev_idx].is_valid &&
+	    s_ctrl->per_frame_fsync[prev_idx].request_id == req_id - 1) {
+		sync_info = &s_ctrl->per_frame_fsync[prev_idx].sync_info;
+		src = "prev_ring";
+		src_req_id = req_id - 1;
+	} else if (slot->is_valid && slot->request_id == req_id) {
+		sync_info = &slot->sync_info;
+		src = "ring";
+		src_req_id = req_id;
+	} else if (s_ctrl->has_sync_cfg) {
+		sync_info = &s_ctrl->sync_cfg;
+		src = "cache";
+		src_req_id = -1;
+	} else {
+		/* No prev slot, no exact slot, no cache: nothing to arm. */
 		CAM_DBG(CAM_SENSOR,
 			"Sensor[%s] no fsync source for req_id=%lld",
 			s_ctrl->sensor_name, req_id);
 		return 0;
 	}
 
-	/*
-	 * Cache reuse: when this req_id's slot holds no fresh blob, fall back to
-	 * the last decoded one. Both are the same struct type, so just point at
-	 * whichever is live this frame - no copy needed.
-	 */
-	sync_info = from_ring_slot ? &slot->sync_info : &s_ctrl->sync_cfg;
 	cmd_buf = &slot->cmd_buf[0];
 
 	if (s_ctrl->io_master_info.master_type != CCI_MASTER ||
@@ -403,8 +426,7 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 		CAM_ERR(CAM_SENSOR,
 			"Sensor[%s] GPIO queue only supported on CCI master",
 			s_ctrl->sensor_name);
-		rc = -EINVAL;
-		goto clear;
+		return -EINVAL;
 	}
 
 	cci_client = s_ctrl->io_master_info.cci_client;
@@ -415,8 +437,7 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 			CAM_ERR(CAM_SENSOR,
 				"ASYNC_CID: CID not resolved at apply req_id=%lld",
 				req_id);
-			rc = -EAGAIN;
-			goto clear;
+			return -EAGAIN;
 		}
 
 		/* Build with the now-known CID so WAIT_SYNC gets a line anchor */
@@ -427,6 +448,16 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 	}
 
 	if (rebuild_cmd_buf) {
+		struct cci_gpio_timing_schema *log_schema =
+			&sync_info->cci_timer_info_flex[0].timer_info;
+		uint16_t fire_line = 0;
+
+		/* FIRE is event index 2 in the app's 6-event REF/FIRE/REF layout;
+		 * guard the count so this is only a log convenience. */
+		if (log_schema->event_count > 2)
+			fire_line = log_schema->events[2]
+				.external_event.cid_info.line_to_trigger;
+
 		rc = cam_cci_timing_schema_to_cmd_buf(
 			&sync_info->cci_timer_info_flex[0].timer_info,
 			cmd_buf, sync_info->operational_mode,
@@ -434,25 +465,25 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 		if (rc < 0) {
 			CAM_ERR(CAM_SENSOR,
 				"Failed to build GPIO cmd_buf at apply: %d", rc);
-			goto clear;
+			return rc;
 		}
 
-		CAM_INFO(CAM_SENSOR,
-			"SYNC_INFO: apply built cmd_buf req_id=%lld mode=%d cid=%u valid=%d from_ring=%d",
-			req_id, sync_info->operational_mode,
-			s_ctrl->csid_cid, s_ctrl->csid_cid_valid, from_ring_slot);
+		CAM_DBG(CAM_SENSOR,
+			"SYNC_INFO: apply req_id=%lld resolved from=%s src_req_id=%lld fire_line=%u mode=%d cid=%u valid=%d",
+			req_id, src, src_req_id, fire_line,
+			sync_info->operational_mode,
+			s_ctrl->csid_cid, s_ctrl->csid_cid_valid);
 	}
 
 	if (!cmd_buf->cmd_buf_ready || cmd_buf->cmd_count == 0) {
 		CAM_ERR(CAM_SENSOR,
 			"SYNC_INFO: empty cmd_buf at apply req_id=%lld ready=%d count=%d",
 			req_id, cmd_buf->cmd_buf_ready, cmd_buf->cmd_count);
-		rc = -EINVAL;
-		goto clear;
+		return -EINVAL;
 	}
 
-	CAM_DBG(CAM_SENSOR, "Sensor[%s] fsync apply req_id=%lld from_ring=%d",
-		s_ctrl->sensor_name, req_id, from_ring_slot);
+	CAM_DBG(CAM_SENSOR, "Sensor[%s] fsync apply req_id=%lld from=%s",
+		s_ctrl->sensor_name, req_id, src);
 
 	/*
 	 * Pass cmd_buf[0] directly to the CCI layer via the cci_client
@@ -482,19 +513,15 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 			"Sensor[%s] GPIO fsync failed rc=%d req_id=%lld",
 			s_ctrl->sensor_name, rc, req_id);
 
-clear:
 	/*
-	 * Clear only the per-req_id slot. sync_cfg/has_sync_cfg is deliberately
-	 * left set so the next frame's apply can fall back to it again; it is
-	 * only replaced by the decode path or torn down on release.
+	 * Do NOT clear the ring slot here. Each arm resolves from the
+	 * (req_id-1) slot, so the slot just consumed must remain valid for the
+	 * NEXT frame's arm to find it. Slots are naturally overwritten when the
+	 * decode path reuses the same offset (MAX_PER_FRAME_ARRAY frames later),
+	 * and every read is guarded by an exact request_id match, so a lingering
+	 * slot can never be mis-served to a different request. sync_cfg is
+	 * likewise left set for the fixed-line/manual fallback.
 	 */
-	if (from_ring_slot) {
-		slot->is_valid = false;
-		slot->request_id = 0;
-		slot->num_queues = 0;
-	}
-	slot->cmd_buf[0].cmd_buf_ready = false;
-	slot->cmd_buf[0].cmd_count = 0;
 
 	return rc;
 }

@@ -364,6 +364,10 @@ struct cam_req_mgr_error_notify {
  * @external_trigger     : This request contain external trigger. For this
  *                         request apply_external_trigger will be called in a
  *                         ddition of apply request
+ * @eof_extra_apply      : request an extra apply_req() at EOF in addition to
+ *                         the normal SOF apply (for fsync queue re-arm).
+ *                         Distinct from trigger_eof, which moves the SOF apply
+ *                         to EOF rather than adding a second call.
  */
 struct cam_req_mgr_add_request {
 	int32_t  link_hdl;
@@ -374,6 +378,7 @@ struct cam_req_mgr_add_request {
 	bool     trigger_eof;
 	bool     trigger_skip;
 	bool     external_trigger;
+	bool     eof_extra_apply;
 };
 
 /**

@@ -167,7 +167,7 @@ static int __cci_configure_cpas(struct cci_device *cci_dev,
 		return rc;
 	}
 
-	CAM_INFO(CAM_CCI, "POST WRITE CPAS VALUE: 0x%x", val);
+	CAM_DBG(CAM_CCI, "POST WRITE CPAS VALUE: 0x%x", val);
 	return rc;
 }
 
@@ -262,7 +262,7 @@ static int __cci_select_sync_timer_csid(struct cci_device *cci_dev,
 
 	cam_cpas_reg_read(cpas_handle, CAM_CPAS_REGBASE_CPASTOP,
 		mux_reg_addr, true, &mux_config);
-	CAM_INFO(CAM_CCI,
+	CAM_DBG(CAM_CCI,
 		"SYNC_TIMER_MUX_SEL: sync_timer=%u csid_sel=%u READBACK: 0x%x",
 		sync_timer_index, csid_sel, mux_config);
 
@@ -361,7 +361,7 @@ static int cam_cci_load_gpio_queue(struct v4l2_subdev *sd,
 		cam_io_w_mb(c_ctrl->cci_info->cid,
 			base + CCI_SET_CID_SYNC_TIMER_ADDR +
 			(csid_index * CCI_SET_CID_SYNC_TIMER_OFFSET));
-		CAM_INFO(CAM_CCI,
+		CAM_DBG(CAM_CCI,
 			"SET_CID_SYNC_TIMER: cid=%u csid_index=%u",
 			c_ctrl->cci_info->cid, csid_index);
 	}
@@ -376,6 +376,12 @@ static int cam_cci_load_gpio_queue(struct v4l2_subdev *sd,
 		(CCI_GPIO_WORD_COUNT_ADDR + (0x100 * queue)));
 	cam_io_w_mb(wordcount, base +
 		(CCI_GPIO_EXECUTE_WC_ADDR + (0x100 * queue)));
+	/* HW arm instant: tells the CCI GPIO sequencer how many queued words
+	 * to execute. Proves the queue was accepted, not that the GPIO edge
+	 * fired (that needs a logic analyzer).
+	 */
+	CAM_DBG(CAM_CCI, "GPIO queue armed: queue=%d wordcount=%u",
+		queue, wordcount);
 
 	mutex_unlock(&cci_dev->init_mutex);
 	return 0;
