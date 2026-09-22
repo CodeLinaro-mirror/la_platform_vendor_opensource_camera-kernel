@@ -346,6 +346,7 @@ struct cam_sensor_cci_client {
 	bool is_master_owned;
 	int acquired_gpio_queue;
 	struct cam_cci_gpio_cmd_buf cmd_buf;
+	uint32_t operational_mode;
 };
 
 struct cam_cci_ctrl {
@@ -427,9 +428,18 @@ int cam_cci_fill_gpio_cmd_buffer(struct cam_cci_gpio_cmd_buf *gpio_cmds,
  * @schema:  Pointer to GPIO timing schema
  * @cmd_buf: Pointer to command buffer to fill
  *
+ * @operational_mode: enum cci_timer_gpio_ops_mode. In
+ *                    CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT, events carrying
+ *                    a valid cid_info.line_to_trigger emit SET_PARAM + WAIT_SYNC
+ *                    (hardware line anchor) instead of a software WAIT.
+ * @csid_cid:         CID (from CRM CAM_REQ_MGR_LINK_EVT_CID_INFO) the sync timer
+ *                    counts lines against. Only used when cid_valid is true.
+ * @cid_valid:        True when csid_cid has been resolved for this stream.
+ *
  * Returns: 0 on success, negative error code on failure
  */
 int cam_cci_timing_schema_to_cmd_buf(struct cci_gpio_timing_schema *schema,
-	struct cam_cci_gpio_cmd_buf *cmd_buf);
+	struct cam_cci_gpio_cmd_buf *cmd_buf,
+	uint32_t operational_mode, uint16_t csid_cid, bool cid_valid);
 
 #endif /* _CAM_CCI_DEV_H_ */

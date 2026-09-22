@@ -18,12 +18,16 @@ struct cam_sensor_ctrl_t;
  * @num_queues: Number of GPIO queues needed for this request
  * @request_id: Request ID this slot belongs to
  * @is_valid:   Slot contains a valid, unconsumed fsync configuration
+ * @operational_mode: enum cci_timer_gpio_ops_mode this slot was built for;
+ *                    staged down to CCI at apply time so the queue load can
+ *                    bind the sync timer for ASYNC_CID_INPUT mode
  */
 struct cam_sensor_fsync_slot {
 	struct cam_cci_gpio_cmd_buf cmd_buf[GPIO_Q_MAX];
 	uint8_t                     num_queues;
 	int64_t                     request_id;
 	bool                        is_valid;
+	uint32_t                    operational_mode;
 };
 
 /**

@@ -196,7 +196,9 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 			 */
 			rc = cam_cci_timing_schema_to_cmd_buf(
 				&sync_info->cci_timer_info_flex[0].timer_info,
-				&slot->cmd_buf[0]);
+				&slot->cmd_buf[0],
+				sync_info->operational_mode,
+				s_ctrl->csid_cid, s_ctrl->csid_cid_valid);
 			if (rc < 0) {
 				CAM_ERR(CAM_SENSOR,
 					"Failed to convert timing schema: %d", rc);
@@ -205,6 +207,7 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 
 			slot->num_queues = 1;
 			slot->request_id = s_ctrl->last_updated_req;
+			slot->operational_mode = sync_info->operational_mode;
 			slot->is_valid = true;
 
 			CAM_DBG(CAM_SENSOR,
@@ -257,6 +260,39 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 				published = true;
 				break;
 			}
+		}
+
+		if (s_ctrl->io_master_info.master_type == CCI_MASTER) {
+			uint32_t idx = s_ctrl->last_updated_req % MAX_PER_FRAME_ARRAY;
+			struct cam_sensor_fsync_slot *slot;
+
+			if (!s_ctrl->per_frame_fsync) {
+				CAM_ERR(CAM_SENSOR,
+					"SYNC_INFO: per_frame_fsync not allocated");
+				return -ENOMEM;
+			}
+
+			slot = &s_ctrl->per_frame_fsync[idx];
+
+			rc = cam_cci_timing_schema_to_cmd_buf(
+				&sync_info->cci_timer_info_flex[0].timer_info,
+				&slot->cmd_buf[0],
+				sync_info->operational_mode,
+				s_ctrl->csid_cid, s_ctrl->csid_cid_valid);
+			if (rc < 0) {
+				CAM_ERR(CAM_SENSOR,
+					"ASYNC_CID: failed to build cmd_buf: %d", rc);
+				return rc;
+			}
+
+			slot->num_queues = 1;
+			slot->request_id = s_ctrl->last_updated_req;
+			slot->operational_mode = sync_info->operational_mode;
+			slot->is_valid = true;
+
+			CAM_DBG(CAM_SENSOR,
+				"ASYNC_CID: built line-anchored cmd_buf into per_frame[%u]",
+				idx);
 		}
 	}
 		break;
@@ -324,6 +360,12 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 	 * fsync redesign).
 	 */
 	cci_client->cmd_buf = slot->cmd_buf[0];
+	cci_client->operational_mode = slot->operational_mode;
+
+	/* Hand the CRM-resolved CID to the CCI layer so WAIT_SYNC /
+	 * SET_CID_SYNC_TIMER can bind the line counter (mode 4 only). */
+	if (s_ctrl->csid_cid_valid)
+		cci_client->cid = s_ctrl->csid_cid;
 
 	/*
 	 * MSM_CCI_TIMER_FSYNC_INDEPENDENT now handles load + start +

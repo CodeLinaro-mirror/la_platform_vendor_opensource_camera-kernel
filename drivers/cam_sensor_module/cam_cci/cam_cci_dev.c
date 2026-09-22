@@ -246,6 +246,24 @@ static int cam_cci_load_gpio_queue(struct v4l2_subdev *sd,
 	base = soc_info->reg_map[0].mem_base;
 	reg_addr = CCI_GPIO_QUEUE_LOAD_ADDR(queue);
 
+	/* Bind the sync timer to the CID whose line counter WAIT_SYNC gates on.
+	 * Mirrors the I2C sync path (cam_cci_core.c:1298). Written exactly once
+	 * per load; must NOT be re-written on finite-mode re-arm (that resets the
+	 * HW frame/line counter). csid_index 0 = single-CSID minimal case.
+	 */
+	if (c_ctrl->cci_info->operational_mode ==
+			CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT &&
+	    c_ctrl->cci_info->cid != 0) {
+		uint32_t csid_index = 0;
+
+		cam_io_w_mb(c_ctrl->cci_info->cid,
+			base + CCI_SET_CID_SYNC_TIMER_ADDR +
+			(csid_index * CCI_SET_CID_SYNC_TIMER_OFFSET));
+		CAM_INFO(CAM_CCI,
+			"SET_CID_SYNC_TIMER: cid=%u csid_index=%u",
+			c_ctrl->cci_info->cid, csid_index);
+	}
+
 	CAM_DBG(CAM_CCI, "Loading %u cmds into GPIO queue %d (reg=0x%x)",
 		cmd_buf->cmd_count, queue, reg_addr);
 
@@ -1305,18 +1323,19 @@ int cam_cci_fill_gpio_cmd_buffer(struct cam_cci_gpio_cmd_buf *gpio_cmds,
 		break;
 	}
 	case CCI_GPIO_WAIT_SYNC_CMD: {
-		/* val is wait count [31:18] Line number to be in sync with[17:4] */
-		delay = NSEC_TO_CCI_CLK_CYCLES(val);
-		CAM_DBG(CAM_CCI, "val %u delay %u", val, delay);
-		if (delay > CCI_GPIO_MAX_DELAY_14BIT_TIMER) {
-			rc = cam_cci_prepare_delay_chain(gpio_cmds, delay,
-				CCI_GPIO_MAX_DELAY_14BIT_TIMER, op);
-			if (rc < 0)
-				return rc;
-		} else {
-			gpio_cmds->buf[gpio_cmds->cmd_count] = delay << 3 | op;
-			gpio_cmds->cmd_count++;
+		/* val is the raw line number to sync against, landing in [17:4].
+		 * Matches the CCI I2C sync path (cam_cci_core.c:1357):
+		 *   val = CCI_I2C_WAIT_SYNC_CMD | (line << 4);
+		 * A line number is NOT a nanosecond delay - do not NSEC-convert it.
+		 */
+		if (val > CCI_GPIO_MAX_DELAY_14BIT_TIMER) {
+			CAM_ERR(CAM_CCI,
+				"WAIT_SYNC line %u exceeds 14-bit field (max %u)",
+				val, CCI_GPIO_MAX_DELAY_14BIT_TIMER);
+			return -EINVAL;
 		}
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
 		break;
 	}
 	case CCI_GPIO_WAIT_GPIO_IN_EVENT_CMD:
@@ -1366,7 +1385,8 @@ int cam_cci_fill_gpio_cmd_buffer(struct cam_cci_gpio_cmd_buf *gpio_cmds,
 }
 
 int cam_cci_timing_schema_to_cmd_buf(struct cci_gpio_timing_schema *schema,
-	struct cam_cci_gpio_cmd_buf *cmd_buf)
+	struct cam_cci_gpio_cmd_buf *cmd_buf,
+	uint32_t operational_mode, uint16_t csid_cid, bool cid_valid)
 {
 	uint8_t gpio_w_en = 0;
 	uint16_t gpio_val = 0;
@@ -1374,6 +1394,8 @@ int cam_cci_timing_schema_to_cmd_buf(struct cci_gpio_timing_schema *schema,
 	int32_t gpio_idx = -1;
 	size_t i;
 	int rc;
+	bool line_anchor_mode =
+		(operational_mode == CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT);
 
 	if (!schema || !cmd_buf) {
 		CAM_ERR(CAM_CCI, "Invalid params schema=%pK cmd_buf=%pK",
@@ -1395,8 +1417,11 @@ int cam_cci_timing_schema_to_cmd_buf(struct cci_gpio_timing_schema *schema,
 
 	/* Convert events using the comprehensive helper */
 	for (i = 0; i < schema->event_count; i++) {
-		/* Handle delay */
-		if (schema->events[i].delay_to_trigger_ns) {
+		bool use_line_anchor = line_anchor_mode && cid_valid &&
+			(schema->events[i].external_event.cid_info.line_to_trigger > 0);
+
+		/* Handle delay / line anchor */
+		if (use_line_anchor || schema->events[i].delay_to_trigger_ns) {
 			if (pending_gpio_out_cmd) {
 				/* Flush pending OUT command using helper */
 				rc = cam_cci_fill_gpio_cmd_buffer(
@@ -1413,15 +1438,51 @@ int cam_cci_timing_schema_to_cmd_buf(struct cci_gpio_timing_schema *schema,
 			gpio_w_en = 0;
 			gpio_val = 0;
 
-			/* Add WAIT command using helper - handles delay chaining */
-			rc = cam_cci_fill_gpio_cmd_buffer(
-				cmd_buf,
-				CCI_GPIO_WAIT_CMD,
-				schema->events[i].delay_to_trigger_ns);
-			if (rc < 0) {
-				CAM_ERR(CAM_CCI,
-					"Failed to add WAIT cmd: %d", rc);
-				return rc;
+			if (use_line_anchor) {
+				uint16_t line =
+					schema->events[i].external_event.cid_info.line_to_trigger;
+
+				/* HW line anchor: SET_PARAM selects the CSID CID
+				 * the sync timer counts lines against, then
+				 * WAIT_SYNC blocks until that line is reached.
+				 * The line number is a raw line count, not a
+				 * nanosecond delay. The timer itself is bound to
+				 * the CID by SET_CID_SYNC_TIMER at load time (see
+				 * cam_cci_load_gpio_queue).
+				 */
+				rc = cam_cci_fill_gpio_cmd_buffer(
+					cmd_buf,
+					CCI_GPIO_SET_PARAM_CMD,
+					csid_cid);
+				if (rc < 0) {
+					CAM_ERR(CAM_CCI,
+						"Failed to add SET_PARAM cmd: %d",
+						rc);
+					return rc;
+				}
+				rc = cam_cci_fill_gpio_cmd_buffer(
+					cmd_buf,
+					CCI_GPIO_WAIT_SYNC_CMD,
+					line);
+				if (rc < 0) {
+					CAM_ERR(CAM_CCI,
+						"Failed to add WAIT_SYNC cmd: %d",
+						rc);
+					return rc;
+				}
+				CAM_DBG(CAM_CCI,
+					"Line anchor: cid=%u line=%u", csid_cid, line);
+			} else {
+				/* Add WAIT command using helper - handles delay chaining */
+				rc = cam_cci_fill_gpio_cmd_buffer(
+					cmd_buf,
+					CCI_GPIO_WAIT_CMD,
+					schema->events[i].delay_to_trigger_ns);
+				if (rc < 0) {
+					CAM_ERR(CAM_CCI,
+						"Failed to add WAIT cmd: %d", rc);
+					return rc;
+				}
 			}
 		}
 
