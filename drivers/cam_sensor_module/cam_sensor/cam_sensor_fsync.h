@@ -21,6 +21,11 @@ struct cam_sensor_ctrl_t;
  * @operational_mode: enum cci_timer_gpio_ops_mode this slot was built for;
  *                    staged down to CCI at apply time so the queue load can
  *                    bind the sync timer for ASYNC_CID_INPUT mode
+ * @sync_info:  Decoded blob this slot was built from, retained so apply time
+ *              can rebuild cmd_buf once the CRM-resolved CID is known
+ *              (ASYNC_CID_INPUT defers the build out of the decode path).
+ *              By-value storage covers operational_mode + timer[0], which is
+ *              all the single-timer path consumes.
  */
 struct cam_sensor_fsync_slot {
 	struct cam_cci_gpio_cmd_buf cmd_buf[GPIO_Q_MAX];
@@ -28,6 +33,7 @@ struct cam_sensor_fsync_slot {
 	int64_t                     request_id;
 	bool                        is_valid;
 	uint32_t                    operational_mode;
+	struct cci_sync_info        sync_info;
 };
 
 /**

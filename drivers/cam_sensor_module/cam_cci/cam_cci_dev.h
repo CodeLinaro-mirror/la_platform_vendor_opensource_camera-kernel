@@ -338,6 +338,7 @@ struct cam_sensor_cci_client {
 	enum cci_i2c_master_t cci_i2c_master;
 	uint16_t sid;
 	uint16_t cid;
+	bool cid_valid;
 	uint32_t timeout;
 	uint16_t retries;
 	uint16_t id_map;

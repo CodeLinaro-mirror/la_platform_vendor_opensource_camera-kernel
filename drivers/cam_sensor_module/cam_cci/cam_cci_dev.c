@@ -51,7 +51,16 @@ struct v4l2_subdev *cam_cci_get_subdev(int cci_dev_index)
 
 
 /* Helper: GPIO command type -> human-readable string */
-#define CCI_POLL_TIMEOUT_US  50000
+/*
+ * 300ms total timeout. The GPIO queue's WAIT_SYNC steps block on the CCI
+ * line counter reaching a real per-frame line target, not a fixed delay -
+ * worst case that's up to ~2 full frame periods (one for WAIT_SYNC(SOF) to
+ * land depending on request phase, one more to reach a late target line)
+ * before the queue can drain. At the sensor's slowest supported mode
+ * (15fps, ~66.7ms/frame) two frame periods alone is ~133ms; 300ms leaves
+ * margin without unreasonably delaying error reporting on a genuine stall.
+ */
+#define CCI_POLL_TIMEOUT_US  300000
 #define CCI_POLL_INTERVAL_US 5
 
 static int __cci_find_free_gpio_queue(struct cci_device *cci_dev, int *queue)
@@ -166,6 +175,7 @@ static int cam_cci_poll_gpio_queue_empty(void __iomem *base, int queue)
 {
 	uint32_t wordcount;
 	int32_t timeout = CCI_POLL_TIMEOUT_US;
+	bool logged_half = false, logged_quarter = false;
 
 	while (timeout > 0) {
 		wordcount = cam_io_r_mb(base +
@@ -178,14 +188,85 @@ static int cam_cci_poll_gpio_queue_empty(void __iomem *base, int queue)
 			return 0;
 		}
 
+		/*
+		 * Unconditional (not CAM_DBG-gated) mid-poll progress snapshots -
+		 * only two, so no flood risk - to distinguish a queue that is
+		 * slowly draining from one that is frozen for the entire wait.
+		 */
+		if (!logged_quarter && timeout <= (3 * CCI_POLL_TIMEOUT_US) / 4) {
+			CAM_ERR(CAM_CCI,
+				"GPIO Q[%d] progress@25%%-elapsed: wordcount=%u CUR_CMD=0x%x",
+				queue, wordcount,
+				cam_io_r_mb(base + (CCI_GPIO_CUR_CMD_ADDR + (0x100 * queue))));
+			logged_quarter = true;
+		} else if (!logged_half && timeout <= CCI_POLL_TIMEOUT_US / 2) {
+			CAM_ERR(CAM_CCI,
+				"GPIO Q[%d] progress@50%%-elapsed: wordcount=%u CUR_CMD=0x%x",
+				queue, wordcount,
+				cam_io_r_mb(base + (CCI_GPIO_CUR_CMD_ADDR + (0x100 * queue))));
+			logged_half = true;
+		}
+
 		usleep_range(CCI_POLL_INTERVAL_US, CCI_POLL_INTERVAL_US + 10);
 		timeout -= CCI_POLL_INTERVAL_US;
 	}
 
 	CAM_ERR(CAM_CCI, "Timeout polling GPIO Q[%d]! Remaining words: %d",
 		queue, wordcount);
+	CAM_ERR(CAM_CCI, "GPIO Q[%d] CUR_CMD (stalled opcode word): 0x%x",
+		queue, cam_io_r_mb(base + (CCI_GPIO_CUR_CMD_ADDR + (0x100 * queue))));
 
 	return -ETIMEDOUT;
+}
+
+/* Select which CSID's line counter feeds a sync timer's WAIT_SYNC comparator.
+ * Distinct from __cci_configure_cpas() above (that only enables GPIO output
+ * routing) and from the CCI_SET_CID_SYNC_TIMER_ADDR write below (that binds
+ * the CID value, not the line-counter source). Without this, WAIT_SYNC has
+ * no line counter wired in and blocks forever.
+ *
+ * HW-EMPIRICAL: the imx766 bring-up unit reports CSID:2 at stream-on, so
+ * CSID_2 (0x4) is the correct selector there. Selecting field value 2
+ * (= IFE_LITE_0) instead froze the queue: the sync timer pointed at an
+ * IFE-lite block that is not the sensor's counter, so WAIT_SYNC never
+ * resolved and the queue stalled. Do not substitute IFE_LITE here.
+ */
+static int __cci_select_sync_timer_csid(struct cci_device *cci_dev,
+	uint32_t sync_timer_index, uint32_t csid_sel)
+{
+	uint32_t cpas_handle = cci_dev->cpas_handle;
+	uint32_t mux_reg_addr;
+	uint32_t mux_config = 0;
+	int rc;
+
+	mux_reg_addr = (cci_dev->soc_info.index == 0) ?
+		CPAS_TOP_CCI_0_MUX_EN_ADDR : CPAS_TOP_CCI_1_MUX_EN_ADDR;
+
+	rc = cam_cpas_reg_read(cpas_handle, CAM_CPAS_REGBASE_CPASTOP,
+		mux_reg_addr, true, &mux_config);
+	if (rc) {
+		CAM_ERR(CAM_CCI, "Failed to read sync timer mux, rc=%d", rc);
+		return rc;
+	}
+
+	CAM_DBG(CAM_CCI, "SYNC_TIMER_MUX VALUE BEFORE WRITE: 0x%x", mux_config);
+
+	mux_config |= CPAS_SYNC_TIMER_MUX_SEL(sync_timer_index, csid_sel);
+
+	rc = cam_cpas_reg_write(cpas_handle, CAM_CPAS_REGBASE_CPASTOP,
+		mux_reg_addr, true, mux_config);
+	if (rc) {
+		CAM_ERR(CAM_CCI, "Failed to write sync timer mux, rc=%d", rc);
+		return rc;
+	}
+
+	cam_cpas_reg_read(cpas_handle, CAM_CPAS_REGBASE_CPASTOP,
+		mux_reg_addr, true, &mux_config);
+	CAM_INFO(CAM_CCI,
+		"SYNC_TIMER_MUX_SEL: sync_timer=%u csid_sel=%u READBACK: 0x%x",
+		sync_timer_index, csid_sel, mux_config);
+
+	return 0;
 }
 
 static int cam_cci_load_gpio_queue(struct v4l2_subdev *sd,
@@ -249,12 +330,33 @@ static int cam_cci_load_gpio_queue(struct v4l2_subdev *sd,
 	/* Bind the sync timer to the CID whose line counter WAIT_SYNC gates on.
 	 * Mirrors the I2C sync path (cam_cci_core.c:1298). Written exactly once
 	 * per load; must NOT be re-written on finite-mode re-arm (that resets the
-	 * HW frame/line counter). csid_index 0 = single-CSID minimal case.
+	 * HW frame/line counter). csid_index 0 refers to sync timer 0 (FIRE) /
+	 * the CID-sync-timer register slot, not which CSID feeds it - that is
+	 * selected separately by __cci_select_sync_timer_csid() below.
+	 * CID 0 is a legitimate resolved value - gate on cid_valid, not "cid != 0".
 	 */
+	CAM_DBG(CAM_CCI,
+		"CID_SYNC_GATE_CHECK: operational_mode=%u (want %u) cid_valid=%d cid=%u",
+		c_ctrl->cci_info->operational_mode,
+		CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT,
+		c_ctrl->cci_info->cid_valid,
+		c_ctrl->cci_info->cid);
+
 	if (c_ctrl->cci_info->operational_mode ==
 			CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT &&
-	    c_ctrl->cci_info->cid != 0) {
+	    c_ctrl->cci_info->cid_valid) {
 		uint32_t csid_index = 0;
+
+		/*
+		 * Wire the sensor's CSID line counter into this sync timer's
+		 * WAIT_SYNC comparator. See __cci_select_sync_timer_csid() for
+		 * why CSID_2 and not IFE_LITE_0.
+		 */
+		rc = __cci_select_sync_timer_csid(cci_dev, csid_index, CSID_2);
+		if (rc) {
+			CAM_ERR(CAM_CCI, "Sync timer CSID mux select failed");
+			goto release_queue;
+		}
 
 		cam_io_w_mb(c_ctrl->cci_info->cid,
 			base + CCI_SET_CID_SYNC_TIMER_ADDR +

@@ -1438,6 +1438,7 @@ void cam_sensor_shutdown(struct cam_sensor_ctrl_t *s_ctrl)
 	s_ctrl->last_flush_req = 0;
 	s_ctrl->sensor_state = CAM_SENSOR_INIT;
 	s_ctrl->fsync_blob_ready = false;
+	s_ctrl->has_sync_cfg = false;
 }
 
 int cam_sensor_match_id(struct cam_sensor_ctrl_t *s_ctrl)
@@ -1772,6 +1773,7 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 		s_ctrl->stream_off_on_flush = false;
 		s_ctrl->is_stream_off_pkt_updated = false;
 		s_ctrl->fsync_blob_ready = false;
+		s_ctrl->has_sync_cfg = false;
 		memset(s_ctrl->sensor_res, 0, sizeof(s_ctrl->sensor_res));
 		CAM_INFO(CAM_SENSOR,
 			"CAM_ACQUIRE_DEV Success for %s sensor_id:0x%x,sensor_slave_addr:0x%x",
@@ -1854,6 +1856,7 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 		s_ctrl->stream_off_on_flush = false;
 		s_ctrl->is_stream_off_pkt_updated = false;
 		s_ctrl->fsync_blob_ready = false;
+		s_ctrl->has_sync_cfg = false;
 	}
 		break;
 	case CAM_QUERY_CAP: {
@@ -2750,6 +2753,29 @@ int32_t cam_sensor_flush_request(struct cam_req_mgr_flush_request *flush_req)
 	return rc;
 }
 
+static void cam_sensor_handle_cid_info_evt(struct cam_sensor_ctrl_t *s_ctrl,
+	struct cam_req_mgr_link_evt_data *evt_data)
+{
+	if (evt_data->u.cid_sync_info.cid_valid) {
+		s_ctrl->csid_cid = evt_data->u.cid_sync_info.cid;
+		s_ctrl->csid_cid_vc = evt_data->u.cid_sync_info.vc;
+		s_ctrl->csid_cid_dt = evt_data->u.cid_sync_info.dt;
+		s_ctrl->csid_cid_valid = true;
+		CAM_INFO(CAM_SENSOR,
+			"[%s] received CID:%d for vc:%d dt:%d from ISP/CSID",
+			s_ctrl->sensor_name, s_ctrl->csid_cid,
+			s_ctrl->csid_cid_vc, s_ctrl->csid_cid_dt);
+	} else {
+		CAM_DBG(CAM_SENSOR,
+			"[%s] received CID info without valid CID for vc:%d dt:%d cid:%d valid:%d",
+			s_ctrl->sensor_name,
+			evt_data->u.cid_sync_info.vc,
+			evt_data->u.cid_sync_info.dt,
+			evt_data->u.cid_sync_info.cid,
+			evt_data->u.cid_sync_info.cid_valid);
+	}
+}
+
 int cam_sensor_process_evt(struct cam_req_mgr_link_evt_data *evt_data)
 {
 	int                        rc = 0, offset;
@@ -2767,6 +2793,16 @@ int cam_sensor_process_evt(struct cam_req_mgr_link_evt_data *evt_data)
 	}
 
 	CAM_DBG(CAM_SENSOR, "Received evt:%d", evt_data->evt_type);
+
+	/*
+	 * CID_INFO can be returned synchronously from CRM while the sensor is
+	 * still parsing the fsync blob under cam_sensor_mutex. Do not take the
+	 * same mutex here, or the valid CID never gets cached for apply.
+	 */
+	if (evt_data->evt_type == CAM_REQ_MGR_LINK_EVT_CID_INFO) {
+		cam_sensor_handle_cid_info_evt(s_ctrl, evt_data);
+		return rc;
+	}
 
 	mutex_lock(&(s_ctrl->cam_sensor_mutex));
 
@@ -2839,18 +2875,6 @@ int cam_sensor_process_evt(struct cam_req_mgr_link_evt_data *evt_data)
 			(i2c_set[offset].request_id == evt_data->req_id))
 			evt_data->u.frame_duration_changing = true;
 	}
-		break;
-	case CAM_REQ_MGR_LINK_EVT_CID_INFO:
-		if (evt_data->u.cid_sync_info.cid_valid) {
-			s_ctrl->csid_cid = evt_data->u.cid_sync_info.cid;
-			s_ctrl->csid_cid_vc = evt_data->u.cid_sync_info.vc;
-			s_ctrl->csid_cid_dt = evt_data->u.cid_sync_info.dt;
-			s_ctrl->csid_cid_valid = true;
-			CAM_INFO(CAM_SENSOR,
-				"[%s] received CID:%d for vc:%d dt:%d from ISP/CSID",
-				s_ctrl->sensor_name, s_ctrl->csid_cid,
-				s_ctrl->csid_cid_vc, s_ctrl->csid_cid_dt);
-		}
 		break;
 	default:
 		/* No handling */

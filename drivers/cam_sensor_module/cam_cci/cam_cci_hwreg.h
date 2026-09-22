@@ -87,6 +87,25 @@
 #define CCI_GPIO_HALT_REQ_SHIFT                                              2
 #define CCI_CPAS_GPIO_SECOND_LEVEL_MUX_SHIFT_TIMER_0_4                      10
 #define CCI_CPAS_GPIO_SECOND_LEVEL_MUX_SHIFT_TIMER_5_9                      14
+
+/* CPAS-top mux select: routes a CSID/IFE-lite line counter into a given
+ * sync timer's WAIT_SYNC comparator input. Separate from CCI_GPIO_CPAS_MUX_EN
+ * above, which only selects GPIO *output* routing.
+ */
+#define CPAS_TOP_CCI_0_MUX_EN_ADDR                                      0x0054
+#define CPAS_TOP_CCI_1_MUX_EN_ADDR                                      0x0058
+#define CPAS_SYNC_TIMER_MUX_SEL(sync_timer, csid) \
+	((csid & 0x7) << (sync_timer * 8))
+
+enum sync_mux_selection {
+	CSID_0 = 0x0,
+	CSID_1 = 0x1,
+	IFE_LITE_0 = 0x2,
+	IFE_LITE_1 = 0x3,
+	CSID_2 = 0x4,
+	MAX_COMBINATION
+};
+
 #define DEBUG_TOP_REG_START                                                0x0
 #define DEBUG_TOP_REG_COUNT                                                 14
 #define DEBUG_MASTER_REG_START                                           0x100

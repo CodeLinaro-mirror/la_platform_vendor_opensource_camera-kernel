@@ -133,6 +133,9 @@ struct cam_sensor_dev_res_info {
  * @csid_cid_vc: VC the csid_cid corresponds to
  * @csid_cid_dt: DT the csid_cid corresponds to
  * @csid_cid_valid: csid_cid holds a CID returned by ISP/CSID
+ * @sync_cfg: Last decoded SYNC_INFO blob, kept as the cache-reuse source for
+ *            apply when a request carries no fresh blob of its own
+ * @has_sync_cfg: sync_cfg holds a usable blob
  */
 struct cam_sensor_ctrl_t {
 	char                           device_name[CAM_CTX_DEV_NAME_MAX_LENGTH];
@@ -183,6 +186,8 @@ struct cam_sensor_ctrl_t {
 	uint32_t                       csid_cid_vc;
 	uint32_t                       csid_cid_dt;
 	bool                           csid_cid_valid;
+	struct cci_sync_info           sync_cfg;
+	bool                           has_sync_cfg;
 };
 
 /**
