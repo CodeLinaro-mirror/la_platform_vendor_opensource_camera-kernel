@@ -254,6 +254,10 @@ enum cam_req_mgr_device_id {
  *                                                 updating
  * @CAM_REQ_MGR_LINK_EVT_SENSOR_FRAME_INFO       : Notify sub devices of the sensor frame info
  * @CAM_REQ_MGR_LINK_EVT_FRAME_DURATION_CHANGING : Check if the frame skip packet is avaliable
+ * @CAM_REQ_MGR_LINK_EVT_CSID_VC_DT_INFO         : Notify ISP/CSID of the VC/DT that the sensor
+ *                                                 wants CID-based fsync on (sensor -> ISP)
+ * @CAM_REQ_MGR_LINK_EVT_CID_INFO                : Notify sensor of the CID that CSID programmed
+ *                                                 for the requested VC/DT (ISP -> sensor)
  * @CAM_REQ_MGR_LINK_EVT_MAX                     : invalid event type
  */
 enum cam_req_mgr_link_evt_type {
@@ -267,6 +271,8 @@ enum cam_req_mgr_link_evt_type {
 	CAM_REQ_MGR_LINK_EVT_UPDATE_PROPERTIES,
 	CAM_REQ_MGR_LINK_EVT_SENSOR_FRAME_INFO,
 	CAM_REQ_MGR_LINK_EVT_FRAME_DURATION_CHANGING,
+	CAM_REQ_MGR_LINK_EVT_CSID_VC_DT_INFO,
+	CAM_REQ_MGR_LINK_EVT_CID_INFO,
 	CAM_REQ_MGR_LINK_EVT_MAX,
 };
 
@@ -275,12 +281,16 @@ enum cam_req_mgr_link_evt_type {
  * @CAM_REQ_MGR_MSG_SENSOR_FRAME_INFO      : sensor frame info message type
  * @CAM_REQ_MGR_MSG_UPDATE_DEVICE_INFO     : Update device specific info
  * @CAM_REQ_MGR_MSG_NOTIFY_FOR_SYNCED_RESUME: Check for synced resume post flush
+ * @CAM_REQ_MGR_MSG_CSID_VC_DT_INFO        : sensor publishes the VC/DT for CID based fsync
+ * @CAM_REQ_MGR_MSG_CID_INFO               : ISP returns the CID programmed for the VC/DT
  * @CAM_REQ_MGR_MSG_MAX                    : invalid msg type
  */
 enum cam_req_mgr_msg_type {
 	CAM_REQ_MGR_MSG_SENSOR_FRAME_INFO,
 	CAM_REQ_MGR_MSG_UPDATE_DEVICE_INFO,
 	CAM_REQ_MGR_MSG_NOTIFY_FOR_SYNCED_RESUME,
+	CAM_REQ_MGR_MSG_CSID_VC_DT_INFO,
+	CAM_REQ_MGR_MSG_CID_INFO,
 	CAM_REQ_MGR_MSG_MAX,
 };
 
@@ -393,6 +403,21 @@ struct cam_req_mgr_sensor_frame_info {
 };
 
 /**
+ * struct cam_req_mgr_cid_sync_info
+ * @vc        : virtual channel the sensor wants CID based fsync on
+ * @dt        : data type the sensor wants CID based fsync on
+ * @cid       : CID that CSID programmed for the above VC/DT. Only valid on the
+ *            : ISP -> sensor return message (CAM_REQ_MGR_MSG_CID_INFO)
+ * @cid_valid : set when @cid holds a CID that CSID actually programmed
+ */
+struct cam_req_mgr_cid_sync_info {
+	uint32_t vc;
+	uint32_t dt;
+	uint32_t cid;
+	int32_t  cid_valid;
+};
+
+/**
  * struct cam_req_mgr_notify_msg
  * @link_hdl         : link identifier
  * @dev_hdl          : Indicate which device sends this message
@@ -401,6 +426,7 @@ struct cam_req_mgr_sensor_frame_info {
  * @frame_info       : Frame info structure includes frame duration and
  *                   : vertical blanking
  * @ife_hw_name      : Update acquired IFE/SFE name
+ * @cid_sync_info    : VC/DT (sensor -> ISP) or programmed CID (ISP -> sensor)
  */
 struct cam_req_mgr_notify_msg {
 	int32_t  link_hdl;
@@ -410,6 +436,7 @@ struct cam_req_mgr_notify_msg {
 	union {
 		struct cam_req_mgr_sensor_frame_info frame_info;
 		char ife_hw_name[30];
+		struct cam_req_mgr_cid_sync_info cid_sync_info;
 	} u;
 };
 
@@ -514,6 +541,7 @@ struct cam_req_mgr_flush_request {
  * @frame_info              : Frame info structure includes frame duration and
  *                          : vertical blanking
  * @frame_duration_changing : Indicate if the sensor changes frame duration
+ * @cid_sync_info           : VC/DT (sensor -> ISP) or programmed CID (ISP -> sensor)
  */
 struct cam_req_mgr_link_evt_data {
 	int32_t  link_hdl;
@@ -527,6 +555,7 @@ struct cam_req_mgr_link_evt_data {
 		struct cam_req_mgr_sensor_frame_info frame_info;
 		bool frame_duration_changing;
 		bool is_recovery;
+		struct cam_req_mgr_cid_sync_info cid_sync_info;
 	} u;
 };
 

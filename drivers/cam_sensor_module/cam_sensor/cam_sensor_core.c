@@ -2840,6 +2840,18 @@ int cam_sensor_process_evt(struct cam_req_mgr_link_evt_data *evt_data)
 			evt_data->u.frame_duration_changing = true;
 	}
 		break;
+	case CAM_REQ_MGR_LINK_EVT_CID_INFO:
+		if (evt_data->u.cid_sync_info.cid_valid) {
+			s_ctrl->csid_cid = evt_data->u.cid_sync_info.cid;
+			s_ctrl->csid_cid_vc = evt_data->u.cid_sync_info.vc;
+			s_ctrl->csid_cid_dt = evt_data->u.cid_sync_info.dt;
+			s_ctrl->csid_cid_valid = true;
+			CAM_INFO(CAM_SENSOR,
+				"[%s] received CID:%d for vc:%d dt:%d from ISP/CSID",
+				s_ctrl->sensor_name, s_ctrl->csid_cid,
+				s_ctrl->csid_cid_vc, s_ctrl->csid_cid_dt);
+		}
+		break;
 	default:
 		/* No handling */
 		break;

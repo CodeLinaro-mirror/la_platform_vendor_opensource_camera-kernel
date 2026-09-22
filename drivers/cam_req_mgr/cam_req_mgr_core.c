@@ -6300,6 +6300,40 @@ static int cam_req_mgr_cb_notify_msg(
 		}
 	}
 		break;
+	case CAM_REQ_MGR_MSG_CSID_VC_DT_INFO:
+	case CAM_REQ_MGR_MSG_CID_INFO:
+		/*
+		 * CSID_VC_DT_INFO: sensor publishes the VC/DT it wants CID based
+		 *   fsync on; fan it out to the ISP/CSID subdevs so they can look
+		 *   up the CID programmed for that VC/DT.
+		 * CID_INFO: ISP returns the programmed CID; fan it back out so the
+		 *   sensor can drive the CCI ASYNC_CID_INPUT timer with it.
+		 * Both directions reuse the same peer fan-out; the sender is skipped.
+		 */
+		for (i = 0; i < link->num_devs; i++) {
+			dev = &link->l_dev[i];
+			if (msg->dev_hdl == dev->dev_hdl)
+				continue;
+
+			evt_data.req_id = msg->req_id;
+			evt_data.dev_hdl = dev->dev_hdl;
+			evt_data.link_hdl = link->link_hdl;
+			evt_data.evt_type =
+				(msg->msg_type == CAM_REQ_MGR_MSG_CSID_VC_DT_INFO) ?
+				CAM_REQ_MGR_LINK_EVT_CSID_VC_DT_INFO :
+				CAM_REQ_MGR_LINK_EVT_CID_INFO;
+			evt_data.u.cid_sync_info = msg->u.cid_sync_info;
+
+			if (dev->ops && dev->ops->process_evt) {
+				rc = dev->ops->process_evt(&evt_data);
+				if (rc)
+					CAM_ERR(CAM_CRM,
+						"Failed to send msg:%d on link 0x%x dev 0x%x",
+						msg->msg_type, link->link_hdl,
+						dev->dev_hdl);
+			}
+		}
+		break;
 	default:
 		rc = -EINVAL;
 		CAM_ERR(CAM_CRM,

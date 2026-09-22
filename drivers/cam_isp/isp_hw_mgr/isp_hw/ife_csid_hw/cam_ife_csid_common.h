@@ -533,6 +533,19 @@ int cam_ife_csid_cid_release(
 	uint32_t hw_idx,
 	uint32_t cid);
 
+/*
+ * cam_ife_csid_get_cid_for_vc_dt - Find the CID programmed for a VC/DT pair
+ *
+ * @cid_data:  CID table (CAM_IFE_CSID_CID_MAX entries) of the CSID HW
+ * @vc:        virtual channel to look up
+ * @dt:        data type to look up
+ * @cid:       CID index that matches the VC/DT (output)
+ *
+ * Returns 0 and fills @cid on a match, -ENODEV if no CID matches the VC/DT.
+ */
+int cam_ife_csid_get_cid_for_vc_dt(struct cam_ife_csid_cid_data *cid_data,
+	uint32_t vc, uint32_t dt, uint32_t *cid);
+
 int cam_ife_csid_check_in_port_args(
 	struct cam_csid_hw_reserve_resource_args  *reserve,
 	uint32_t hw_idx);

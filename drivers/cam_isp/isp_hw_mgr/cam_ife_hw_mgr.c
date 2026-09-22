@@ -18978,6 +18978,48 @@ static int cam_ife_mgr_get_active_hw_ctx(
 	return 0;
 }
 
+static int cam_ife_mgr_get_cid_for_vc_dt(struct cam_ife_hw_mgr_ctx *ctx,
+	struct cam_isp_hw_cmd_args *isp_hw_cmd_args)
+{
+	struct cam_isp_hw_mgr_res     *hw_mgr_res;
+	struct cam_hw_intf            *hw_intf;
+	struct cam_csid_get_cid_for_vc_dt cid_lookup = {0};
+	int i, rc = 0;
+
+	cid_lookup.vc = isp_hw_cmd_args->u.cid_for_vc_dt.vc;
+	cid_lookup.dt = isp_hw_cmd_args->u.cid_for_vc_dt.dt;
+	isp_hw_cmd_args->u.cid_for_vc_dt.cid_valid = false;
+
+	list_for_each_entry(hw_mgr_res, &ctx->res_list_ife_csid, list) {
+		for (i = 0; i < CAM_ISP_HW_SPLIT_MAX; i++) {
+			if (!hw_mgr_res->hw_res[i])
+				continue;
+
+			hw_intf = hw_mgr_res->hw_res[i]->hw_intf;
+			if (!hw_intf || !hw_intf->hw_ops.process_cmd)
+				continue;
+
+			rc = hw_intf->hw_ops.process_cmd(hw_intf->hw_priv,
+				CAM_IFE_CSID_CMD_GET_CID_FOR_VC_DT,
+				&cid_lookup, sizeof(cid_lookup));
+			if (!rc && cid_lookup.cid_valid) {
+				isp_hw_cmd_args->u.cid_for_vc_dt.cid =
+					cid_lookup.cid;
+				isp_hw_cmd_args->u.cid_for_vc_dt.cid_valid = true;
+				CAM_DBG(CAM_ISP,
+					"ctx:%u vc:%d dt:%d -> cid:%d",
+					ctx->ctx_index, cid_lookup.vc,
+					cid_lookup.dt, cid_lookup.cid);
+				return 0;
+			}
+		}
+	}
+
+	CAM_DBG(CAM_ISP, "ctx:%u no cid for vc:%d dt:%d",
+		ctx->ctx_index, cid_lookup.vc, cid_lookup.dt);
+	return 0;
+}
+
 static int cam_ife_mgr_cmd(void *hw_mgr_priv, void *cmd_args)
 {
 	int rc = 0;
@@ -19135,6 +19177,9 @@ static int cam_ife_mgr_cmd(void *hw_mgr_priv, void *cmd_args)
 			break;
 		case CAM_ISP_HW_MGR_GET_HW_CTX:
 			rc = cam_ife_mgr_get_active_hw_ctx(ctx, isp_hw_cmd_args);
+			break;
+		case CAM_ISP_HW_MGR_GET_CID_FOR_VC_DT:
+			rc = cam_ife_mgr_get_cid_for_vc_dt(ctx, isp_hw_cmd_args);
 			break;
 		default:
 			CAM_ERR(CAM_ISP, "Invalid HW mgr command:0x%x, ctx_idx: %u",

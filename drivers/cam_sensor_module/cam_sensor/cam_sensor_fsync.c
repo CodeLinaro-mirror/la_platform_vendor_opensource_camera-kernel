@@ -11,6 +11,46 @@
 #include "cam_common_util.h"
 #include "cam_sensor_util.h"
 
+/*
+ * cam_sensor_fsync_publish_vc_dt - Publish the VC/DT that the sensor wants
+ * CID based fsync on to CRM, which fans it out to the ISP/CSID subdev. The
+ * ISP looks up the CID CSID programmed for this VC/DT and returns it via
+ * CAM_REQ_MGR_LINK_EVT_CID_INFO (see cam_sensor_process_evt()).
+ */
+static int cam_sensor_fsync_publish_vc_dt(struct cam_sensor_ctrl_t *s_ctrl,
+	uint32_t vc, uint32_t dt)
+{
+	struct cam_req_mgr_notify_msg msg = {0};
+	int rc;
+
+	if (!s_ctrl->bridge_intf.crm_cb ||
+		!s_ctrl->bridge_intf.crm_cb->notify_msg) {
+		CAM_ERR(CAM_SENSOR, "Invalid crm_cb, cannot publish vc/dt");
+		return -EINVAL;
+	}
+
+	msg.link_hdl = s_ctrl->bridge_intf.link_hdl;
+	msg.dev_hdl = s_ctrl->bridge_intf.device_hdl;
+	msg.req_id = s_ctrl->last_updated_req;
+	msg.msg_type = CAM_REQ_MGR_MSG_CSID_VC_DT_INFO;
+	msg.u.cid_sync_info.vc = vc;
+	msg.u.cid_sync_info.dt = dt;
+	msg.u.cid_sync_info.cid = 0;
+	msg.u.cid_sync_info.cid_valid = 0;
+
+	rc = s_ctrl->bridge_intf.crm_cb->notify_msg(&msg);
+	if (rc)
+		CAM_ERR(CAM_SENSOR,
+			"[%s] failed to publish vc:%d dt:%d to CRM rc:%d",
+			s_ctrl->sensor_name, vc, dt, rc);
+	else
+		CAM_DBG(CAM_SENSOR,
+			"[%s] published vc:%d dt:%d to CRM for CID lookup",
+			s_ctrl->sensor_name, vc, dt);
+
+	return rc;
+}
+
 int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 	struct cam_sensor_ctrl_t *s_ctrl)
 {
@@ -181,12 +221,45 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 
 	case CCI_TIMER_MODE_SYNC_INDEPENDENT:
 	case CCI_TIMER_MODE_SYNC_WITH_MULTI_QUEUE:
-	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT:
 	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_GPIO_INPUT:
 	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_I2C_QUEUE_INPUT:
 		CAM_ERR(CAM_SENSOR, "SYNC_INFO: unsupported operationalMode %d",
 			sync_info->operational_mode);
 		return -EOPNOTSUPP;
+	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT: {
+		/*
+		 * CSID driven sync: publish the VC/DT the sensor wants CID based
+		 * fsync on to CRM. The ISP/CSID looks up the CID it programmed for
+		 * this VC/DT and returns it (CAM_REQ_MGR_LINK_EVT_CID_INFO).
+		 */
+		uint32_t t, e;
+		bool published = false;
+
+		for (t = 0; t < num_timers && !published; t++) {
+			struct cci_gpio_timing_schema *schema =
+				&sync_info->cci_timer_info_flex[t].timer_info;
+
+			for (e = 0; e < schema->event_count; e++) {
+				struct cci_csid_sync_info *cid_info =
+					&schema->events[e].external_event.cid_info;
+
+				CAM_DBG(CAM_SENSOR,
+					"SYNC_INFO: ASYNC_CID timer[%u] event[%u] vc:%d dt:%d line:%d",
+					t, e, cid_info->vc, cid_info->dt,
+					cid_info->line_to_trigger);
+
+				rc = cam_sensor_fsync_publish_vc_dt(s_ctrl,
+					cid_info->vc, cid_info->dt);
+				if (rc < 0)
+					return rc;
+
+				/* One VC/DT lookup per sync blob is sufficient */
+				published = true;
+				break;
+			}
+		}
+	}
+		break;
 	default:
 		CAM_ERR(CAM_SENSOR, "SYNC_INFO: invalid operationalMode=%d",
 			sync_info->operational_mode);
