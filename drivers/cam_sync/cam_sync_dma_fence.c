@@ -752,6 +752,16 @@ static int __cam_dma_fence_release(int32_t dma_row_idx)
 		__cam_dma_fence_save_previous_monitor_data(dma_row_idx);
 	}
 
+	if (row->ext_dma_fence && row->cb_registered_for_sync) {
+		spin_unlock_bh(&g_cam_dma_fence_dev->row_spinlocks[dma_row_idx]);
+		rc = dma_fence_remove_callback(row->fence, &row->fence_cb);
+		spin_lock_bh(&g_cam_dma_fence_dev->row_spinlocks[dma_row_idx]);
+			if (!rc)
+				CAM_DBG(CAM_DMA_FENCE,
+				"Already signalled fence name: %s seqno: %llu fd: %d",
+				row->name, dma_fence->seqno, row->fd);
+	}
+
 	/* putref on dma fence */
 	dma_fence_put(dma_fence);
 
