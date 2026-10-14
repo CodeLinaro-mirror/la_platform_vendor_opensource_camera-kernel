@@ -9,10 +9,12 @@
 #include <linux/slab.h>
 #include <linux/gpio.h>
 #include <linux/of_gpio.h>
+#include <linux/pinctrl/consumer.h>
 #ifdef CONFIG_INTERCONNECT_QCOM_CAMSX
 #include <linux/interconnect.h>
 #include "cam_res_mgr_api.h"
 #endif /* CONFIG_INTERCONNECT_QCOM_CAMSX */
+#include "cam_compat.h"
 #include "cam_soc_util.h"
 #include "cam_debug_util.h"
 #include "cam_cx_ipeak.h"
@@ -1800,7 +1802,7 @@ static int cam_soc_util_get_dt_gpio_req_tbl(struct device_node *of_node,
 	if (!val_array)
 		return -ENOMEM;
 
-	gconf->cam_gpio_req_tbl = kcalloc(count, sizeof(struct gpio),
+	gconf->cam_gpio_req_tbl = kcalloc(count, sizeof(struct cam_soc_gpio),
 		GFP_KERNEL);
 	if (!gconf->cam_gpio_req_tbl) {
 		rc = -ENOMEM;
@@ -1884,7 +1886,10 @@ static int cam_soc_util_get_gpio_info(struct cam_hw_soc_info *soc_info)
 		return -EINVAL;
 	}
 
-	gpio_array_size = of_gpio_count(of_node);
+	/* Count GPIO specifiers, not the individual cells in each specifier. */
+	gpio_array_size = cam_get_gpio_count(of_node);
+	if (gpio_array_size == -EPROBE_DEFER)
+		return -EPROBE_DEFER;
 
 	if (gpio_array_size <= 0)
 		return 0;
@@ -1896,7 +1901,7 @@ static int cam_soc_util_get_gpio_info(struct cam_hw_soc_info *soc_info)
 		goto free_gpio_conf;
 
 	for (i = 0; i < gpio_array_size; i++) {
-		gpio_array[i] = of_get_gpio(of_node, i);
+		gpio_array[i] = cam_get_gpio(of_node, i);
 		CAM_DBG(CAM_UTIL, "gpio_array[%d] = %d", i, gpio_array[i]);
 	}
 
@@ -1912,7 +1917,7 @@ static int cam_soc_util_get_gpio_info(struct cam_hw_soc_info *soc_info)
 	}
 
 	gconf->cam_gpio_common_tbl = kcalloc(gpio_array_size,
-				sizeof(struct gpio), GFP_KERNEL);
+				sizeof(struct cam_soc_gpio), GFP_KERNEL);
 	if (!gconf->cam_gpio_common_tbl) {
 		rc = -ENOMEM;
 		goto free_gpio_array;
@@ -1943,7 +1948,7 @@ static int cam_soc_util_request_gpio_table(
 	uint8_t size = 0;
 	struct cam_soc_gpio_data *gpio_conf =
 			soc_info->gpio_data;
-	struct gpio *gpio_tbl = NULL;
+	struct cam_soc_gpio *gpio_tbl = NULL;
 
 
 	if (!gpio_conf) {
@@ -1981,7 +1986,8 @@ static int cam_soc_util_request_gpio_table(
 			}
 		}
 	} else {
-		gpio_free_array(gpio_tbl, size);
+		for (i = 0; i < size; i++)
+			gpio_free(gpio_tbl[i].gpio);
 	}
 
 	return rc;
@@ -2137,6 +2143,23 @@ int cam_soc_util_get_dt_properties(struct cam_hw_soc_info *soc_info)
 		soc_info->irq_line =
 			platform_get_resource_byname(soc_info->pdev,
 			IORESOURCE_IRQ, soc_info->irq_name);
+		if (!soc_info->irq_line) {
+			int irq = platform_get_irq_byname(soc_info->pdev,
+				soc_info->irq_name);
+
+			if (irq == -EPROBE_DEFER)
+				return irq;
+
+			if (irq >= 0) {
+				soc_info->irq_line = devm_kzalloc(&soc_info->pdev->dev,
+					sizeof(*soc_info->irq_line), GFP_KERNEL);
+				if (!soc_info->irq_line)
+					return -ENOMEM;
+
+				*soc_info->irq_line = DEFINE_RES_IRQ_NAMED(irq,
+					soc_info->irq_name);
+			}
+		}
 		if (!soc_info->irq_line) {
 			CAM_ERR(CAM_UTIL, "no irq resource");
 #ifndef CONFIG_CAM_PRESIL
@@ -3021,6 +3044,7 @@ static int cam_soc_util_dump_cont_reg_range(
 {
 	int         i = 0, rc = 0;
 	uint32_t    write_idx = 0;
+	uint32_t   *dump_data;
 
 	if (!soc_info || !dump_out_buf || !reg_read || !cmd_buf_end) {
 		CAM_ERR(CAM_UTIL,
@@ -3029,6 +3053,7 @@ static int cam_soc_util_dump_cont_reg_range(
 		rc = -EINVAL;
 		goto end;
 	}
+	dump_data = dump_out_buf->dump_data;
 
 	if ((reg_read->num_values) && ((reg_read->num_values > U32_MAX / 2) ||
 		(sizeof(uint32_t) > ((U32_MAX -
@@ -3066,9 +3091,9 @@ static int cam_soc_util_dump_cont_reg_range(
 			goto end;
 		}
 
-		dump_out_buf->dump_data[write_idx++] = reg_read->offset +
+		dump_data[write_idx++] = reg_read->offset +
 			(i * sizeof(uint32_t));
-		dump_out_buf->dump_data[write_idx++] =
+		dump_data[write_idx++] =
 			cam_soc_util_r(soc_info, base_idx,
 			(reg_read->offset + (i * sizeof(uint32_t))));
 		dump_out_buf->bytes_written += (2 * sizeof(uint32_t));
@@ -3085,6 +3110,7 @@ static int cam_soc_util_dump_dmi_reg_range(
 {
 	int        i = 0, rc = 0;
 	uint32_t   write_idx = 0;
+	uint32_t  *dump_data;
 
 	if (!soc_info || !dump_out_buf || !dmi_read || !cmd_buf_end) {
 		CAM_ERR(CAM_UTIL,
@@ -3093,6 +3119,7 @@ static int cam_soc_util_dump_dmi_reg_range(
 		rc = -EINVAL;
 		goto end;
 	}
+	dump_data = dump_out_buf->dump_data;
 
 	if (dmi_read->num_pre_writes > CAM_REG_DUMP_DMI_CONFIG_MAX ||
 		dmi_read->num_post_writes > CAM_REG_DUMP_DMI_CONFIG_MAX) {
@@ -3151,9 +3178,9 @@ static int cam_soc_util_dump_dmi_reg_range(
 		cam_soc_util_w_mb(soc_info, base_idx,
 			dmi_read->pre_read_config[i].offset,
 			dmi_read->pre_read_config[i].value);
-		dump_out_buf->dump_data[write_idx++] =
+		dump_data[write_idx++] =
 			dmi_read->pre_read_config[i].offset;
-		dump_out_buf->dump_data[write_idx++] =
+		dump_data[write_idx++] =
 			dmi_read->pre_read_config[i].value;
 		dump_out_buf->bytes_written += (2 * sizeof(uint32_t));
 	}
@@ -3169,9 +3196,9 @@ static int cam_soc_util_dump_dmi_reg_range(
 	}
 
 	for (i = 0; i < dmi_read->dmi_data_read.num_values; i++) {
-		dump_out_buf->dump_data[write_idx++] =
+		dump_data[write_idx++] =
 			dmi_read->dmi_data_read.offset;
-		dump_out_buf->dump_data[write_idx++] =
+		dump_data[write_idx++] =
 			cam_soc_util_r_mb(soc_info, base_idx,
 			dmi_read->dmi_data_read.offset);
 		dump_out_buf->bytes_written += (2 * sizeof(uint32_t));

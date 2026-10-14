@@ -214,8 +214,7 @@ static int hdmi_bdg_irq_handler_probe(struct platform_device *pdev)
 	ret = cdev_add(hdmi_bdg_irq_handler_cdev, hdmi_bdg_irq_handler_dev, 1);
 	if (ret)
 		goto fail_cdev_del;
-	hdmi_bdg_irq_handler_class = class_create(THIS_MODULE,
-			HDMI_BDG_IRQ_HANDLER_DEVNAME);
+	hdmi_bdg_irq_handler_class = class_create(HDMI_BDG_IRQ_HANDLER_DEVNAME);
 	if (IS_ERR(hdmi_bdg_irq_handler_class)) {
 		ret = PTR_ERR(hdmi_bdg_irq_handler_class);
 		goto fail_cdev_del;

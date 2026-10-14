@@ -26,7 +26,7 @@
 #include "cam_ois_dev.h"
 #include "cam_tpg_dev.h"
 #include "cam_flash_dev.h"
-#include "cam_hdmi_bdg_core.h"
+#include "cam_sensor_module/cam_hdmi_bdg/cam_hdmi_bdg_core.h"
 
 #include "cam_icp_v1_dev.h"
 #include "cam_icp_v2_dev.h"
@@ -61,7 +61,6 @@
 #include "cam_csid_ppi100.h"
 #include "camera_main.h"
 
-#include "cam_generated_h"
 
 char camera_banner[] = "Camera-Banner: (" CAMERA_COMPILE_BY "@"
 	CAMERA_COMPILE_HOST ") (" CAMERA_COMPILE_TIME ")";
@@ -114,11 +113,11 @@ static const struct camera_submodule_component camera_sensor[] = {
 	{&cam_res_mgr_init, &cam_res_mgr_exit},
 	{&cam_cci_init_module, &cam_cci_exit_module},
 	{&cam_csiphy_init_module, &cam_csiphy_exit_module},
-	{&cam_tpg_init_module, &cam_tpg_exit_module},
 	{&cam_actuator_driver_init, &cam_actuator_driver_exit},
 	{&cam_sensor_driver_init, &cam_sensor_driver_exit},
 	{&cam_eeprom_driver_init, &cam_eeprom_driver_exit},
 	{&cam_ois_driver_init, &cam_ois_driver_exit},
+	{&cam_tpg_init_module, &cam_tpg_exit_module},
 	{&cam_flash_init_module, &cam_flash_exit_module},
 	{&hdmi_bdg_irq_handler_init, &hdmi_bdg_irq_handler_exit},
 #endif
@@ -337,3 +336,4 @@ module_exit(camera_exit);
 
 MODULE_DESCRIPTION("Spectra camera driver");
 MODULE_LICENSE("GPL v2");
+MODULE_IMPORT_NS("DMA_BUF");

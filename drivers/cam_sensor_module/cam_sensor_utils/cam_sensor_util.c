@@ -264,6 +264,7 @@ int32_t cam_sensor_handle_random_write(
 	struct list_head **list)
 {
 	struct i2c_settings_list  *i2c_list;
+	struct i2c_random_wr_payload *payload;
 	int32_t rc = 0, cnt, payload_count;
 
 	payload_count = cam_cmd_i2c_random_wr->header.count;
@@ -283,12 +284,13 @@ int32_t cam_sensor_handle_random_write(
 		cam_cmd_i2c_random_wr->header.addr_type;
 	i2c_list->i2c_settings.data_type =
 		cam_cmd_i2c_random_wr->header.data_type;
+	payload = cam_cmd_i2c_random_wr->random_wr_payload;
 
 	for (cnt = 0; cnt < payload_count; cnt++) {
 		i2c_list->i2c_settings.reg_setting[cnt].reg_addr =
-			cam_cmd_i2c_random_wr->random_wr_payload[cnt].reg_addr;
+			payload[cnt].reg_addr;
 		i2c_list->i2c_settings.reg_setting[cnt].reg_data =
-			cam_cmd_i2c_random_wr->random_wr_payload[cnt].reg_data;
+			payload[cnt].reg_data;
 		i2c_list->i2c_settings.reg_setting[cnt].data_mask = 0;
 	}
 	*offset = cnt;
@@ -304,6 +306,7 @@ static int32_t cam_sensor_handle_continuous_write(
 	struct list_head **list)
 {
 	struct i2c_settings_list *i2c_list;
+	struct cam_cmd_read *data_read;
 	int32_t rc = 0, cnt, payload_count;
 
 	payload_count = cam_cmd_i2c_continuous_wr->header.count;
@@ -327,6 +330,7 @@ static int32_t cam_sensor_handle_continuous_write(
 		i2c_list->op_code = CAM_SENSOR_I2C_WRITE_SEQ;
 	else
 		return -EINVAL;
+	data_read = cam_cmd_i2c_continuous_wr->data_read;
 
 	i2c_list->i2c_settings.addr_type =
 		cam_cmd_i2c_continuous_wr->header.addr_type;
@@ -339,7 +343,7 @@ static int32_t cam_sensor_handle_continuous_write(
 		i2c_list->i2c_settings.reg_setting[cnt].reg_addr =
 			cam_cmd_i2c_continuous_wr->reg_addr;
 		i2c_list->i2c_settings.reg_setting[cnt].reg_data =
-			cam_cmd_i2c_continuous_wr->data_read[cnt].reg_data;
+			data_read[cnt].reg_data;
 		i2c_list->i2c_settings.reg_setting[cnt].data_mask = 0;
 	}
 	*offset = cnt;
@@ -457,6 +461,7 @@ static int32_t cam_sensor_handle_random_read(
 	struct cam_buf_io_cfg *io_cfg)
 {
 	struct i2c_settings_list *i2c_list;
+	struct cam_cmd_read *data_read;
 	int32_t rc = 0, cnt = 0, payload_count = 0;
 
 	payload_count = cmd_i2c_random_rd->header.count;
@@ -484,10 +489,11 @@ static int32_t cam_sensor_handle_random_read(
 			cmd_i2c_random_rd->header.data_type;
 		i2c_list->i2c_settings.size =
 			cmd_i2c_random_rd->header.count;
+		data_read = cmd_i2c_random_rd->data_read;
 
 		for (cnt = 0; cnt < payload_count; cnt++) {
 			i2c_list->i2c_settings.reg_setting[cnt].reg_addr =
-				cmd_i2c_random_rd->data_read[cnt].reg_data;
+				data_read[cnt].reg_data;
 		}
 		*offset = cnt;
 		*list = &(i2c_list->list);
@@ -1255,7 +1261,7 @@ int cam_sensor_util_request_gpio_table(
 	uint8_t size = 0;
 	struct cam_soc_gpio_data *gpio_conf =
 			soc_info->gpio_data;
-	struct gpio *gpio_tbl = NULL;
+	struct cam_soc_gpio *gpio_tbl = NULL;
 
 	if (!gpio_conf) {
 		CAM_DBG(CAM_SENSOR, "No GPIO data");
@@ -1311,7 +1317,7 @@ bool cam_sensor_util_check_gpio_is_shared(
 	uint8_t size = 0;
 	struct cam_soc_gpio_data *gpio_conf =
 			soc_info->gpio_data;
-	struct gpio *gpio_tbl = NULL;
+	struct cam_soc_gpio *gpio_tbl = NULL;
 
 	if (!gpio_conf) {
 		CAM_DBG(CAM_SENSOR, "No GPIO data");
@@ -1419,6 +1425,8 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 			CAMERA_SENSOR_CMD_TYPE_PWR_UP) {
 			struct cam_cmd_power *pwr_cmd =
 				(struct cam_cmd_power *)ptr;
+			struct cam_power_settings *power_settings =
+				pwr_cmd->power_settings;
 
 			if ((U16_MAX - power_info->power_setting_size) <
 				pwr_cmd->count) {
@@ -1445,9 +1453,9 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 
 			for (i = 0; i < pwr_cmd->count; i++, pwr_up++) {
 				power_info->power_setting[pwr_up].seq_type =
-				pwr_cmd->power_settings[i].power_seq_type;
+				power_settings[i].power_seq_type;
 				power_info->power_setting[pwr_up].config_val =
-				pwr_cmd->power_settings[i].config_val_low;
+				power_settings[i].config_val_low;
 				power_info->power_setting[pwr_up].delay = 0;
 				if (i) {
 					scr = scr +
@@ -1525,6 +1533,8 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 			CAMERA_SENSOR_CMD_TYPE_PWR_DOWN) {
 			struct cam_cmd_power *pwr_cmd =
 				(struct cam_cmd_power *)ptr;
+			struct cam_power_settings *power_settings =
+				pwr_cmd->power_settings;
 
 			scr = ptr + sizeof(struct cam_cmd_power);
 			tot_size = tot_size + sizeof(struct cam_cmd_power);
@@ -1554,9 +1564,9 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 				pwr_settings =
 				&power_info->power_down_setting[pwr_down];
 				pwr_settings->seq_type =
-				pwr_cmd->power_settings[i].power_seq_type;
+				power_settings[i].power_seq_type;
 				pwr_settings->config_val =
-				pwr_cmd->power_settings[i].config_val_low;
+				power_settings[i].config_val_low;
 				power_info->power_down_setting[pwr_down].delay
 					= 0;
 				if (i) {

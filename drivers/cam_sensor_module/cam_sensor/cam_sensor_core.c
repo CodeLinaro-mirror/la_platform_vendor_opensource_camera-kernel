@@ -5,17 +5,17 @@
  */
 
 #include <linux/module.h>
+#include <linux/string.h>
 #include <cam_sensor_cmn_header.h>
 #include "cam_sensor_core.h"
+
 #include "cam_sensor_util.h"
 #include "cam_soc_util.h"
 #include "cam_trace.h"
 #include "cam_common_util.h"
 #include "cam_packet_util.h"
 #include "cam_req_mgr_dev.h"
-#include "cam_hdmi_bdg_core.h"
-
-#include <soc/qcom/boot_stats.h>
+#include "../cam_hdmi_bdg/cam_hdmi_bdg_core.h"
 
 extern struct completion *cam_sensor_get_i3c_completion(uint32_t index);
 
@@ -340,7 +340,7 @@ static int32_t cam_sensor_i2c_pkt_parse(struct cam_sensor_ctrl_t *s_ctrl,
 		if (io_cfg == NULL) {
 			CAM_ERR(CAM_SENSOR, "I/O config is invalid(NULL)");
 			goto end;
-		}
+	}
 		break;
 	}
 	case CAM_SENSOR_PACKET_OPCODE_SENSOR_UPDATE: {
@@ -1296,8 +1296,6 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 			s_ctrl->sensordata->slave_info.sensor_id,
 			s_ctrl->sensordata->slave_info.sensor_slave_addr,
 			s_ctrl->is_always_on);
-
-		place_marker("M - Hibernation: CAM_ACQUIRE_DEV Success");
 	}
 		break;
 	case CAM_RELEASE_DEV: {
@@ -1429,7 +1427,6 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 			s_ctrl->sensordata->slave_info.sensor_id,
 			s_ctrl->sensordata->slave_info.sensor_slave_addr,
 			s_ctrl->num_batched_frames);
-		place_marker("M - Hibernation: Sensor Start dev success");
 	}
 		break;
 	case CAM_STOP_DEV: {
@@ -1590,7 +1587,7 @@ int cam_sensor_publish_dev_info(struct cam_req_mgr_device_info *info)
 	}
 
 	info->dev_id = CAM_REQ_MGR_DEVICE_SENSOR;
-	strlcpy(info->name, CAM_SENSOR_NAME, sizeof(info->name));
+	strscpy(info->name, CAM_SENSOR_NAME, sizeof(info->name));
 	if (s_ctrl->num_batched_frames >= 2) {
 		info->p_delay = 1;
 	} else if (s_ctrl->pipeline_delay >= 1 && s_ctrl->pipeline_delay <= 3) {

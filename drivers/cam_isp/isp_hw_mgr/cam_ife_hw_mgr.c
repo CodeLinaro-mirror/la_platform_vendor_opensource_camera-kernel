@@ -5093,12 +5093,14 @@ static int cam_ife_mgr_acquire_get_unified_structure_v0(
 	struct cam_isp_in_port_generic_info *in_port)
 {
 	struct cam_isp_in_port_info *in = NULL;
+	struct cam_isp_out_port_info *out_res;
 	uint32_t in_port_length = 0;
 	int32_t rc = 0, i;
 
 	in = (struct cam_isp_in_port_info *)
 		((uint8_t *)&acquire_hw_info->data +
 		 acquire_hw_info->input_info_offset + *input_size);
+	out_res = in->data;
 
 	in_port_length = sizeof(struct cam_isp_in_port_info) +
 		(in->num_out_res - 1) *
@@ -5153,14 +5155,14 @@ static int cam_ife_mgr_acquire_get_unified_structure_v0(
 	}
 
 	for (i = 0; i < in->num_out_res; i++) {
-		in_port->data[i].res_type     = in->data[i].res_type;
-		in_port->data[i].format       = in->data[i].format;
-		in_port->data[i].width        = in->data[i].width;
-		in_port->data[i].height       = in->data[i].height;
-		in_port->data[i].comp_grp_id  = in->data[i].comp_grp_id;
-		in_port->data[i].split_point  = in->data[i].split_point;
-		in_port->data[i].secure_mode  = in->data[i].secure_mode;
-		in_port->data[i].reserved     = in->data[i].reserved;
+		in_port->data[i].res_type     = out_res[i].res_type;
+		in_port->data[i].format       = out_res[i].format;
+		in_port->data[i].width        = out_res[i].width;
+		in_port->data[i].height       = out_res[i].height;
+		in_port->data[i].comp_grp_id  = out_res[i].comp_grp_id;
+		in_port->data[i].split_point  = out_res[i].split_point;
+		in_port->data[i].secure_mode  = out_res[i].secure_mode;
+		in_port->data[i].reserved     = out_res[i].reserved;
 	}
 
 	return 0;
@@ -5204,12 +5206,14 @@ static int cam_ife_mgr_acquire_get_unified_structure_v2(
 	struct cam_isp_in_port_generic_info *in_port)
 {
 	struct cam_isp_in_port_info_v2 *in = NULL;
+	struct cam_isp_out_port_info_v2 *out_res;
 	uint32_t in_port_length = 0;
 	int32_t rc = 0, i;
 
 	in = (struct cam_isp_in_port_info_v2 *)
 		((uint8_t *)&acquire_hw_info->data +
 		 acquire_hw_info->input_info_offset + *input_size);
+	out_res = in->data;
 
 	in_port_length = sizeof(struct cam_isp_in_port_info_v2) +
 		(in->num_out_res - 1) *
@@ -5293,13 +5297,13 @@ static int cam_ife_mgr_acquire_get_unified_structure_v2(
 	}
 
 	for (i = 0; i < in_port->num_out_res; i++) {
-		in_port->data[i].res_type     = in->data[i].res_type;
-		in_port->data[i].format       = in->data[i].format;
-		in_port->data[i].width        = in->data[i].width;
-		in_port->data[i].height       = in->data[i].height;
-		in_port->data[i].comp_grp_id  = in->data[i].comp_grp_id;
-		in_port->data[i].split_point  = in->data[i].split_point;
-		in_port->data[i].secure_mode  = in->data[i].secure_mode;
+		in_port->data[i].res_type     = out_res[i].res_type;
+		in_port->data[i].format       = out_res[i].format;
+		in_port->data[i].width        = out_res[i].width;
+		in_port->data[i].height       = out_res[i].height;
+		in_port->data[i].comp_grp_id  = out_res[i].comp_grp_id;
+		in_port->data[i].split_point  = out_res[i].split_point;
+		in_port->data[i].secure_mode  = out_res[i].secure_mode;
 	}
 
 	return 0;
@@ -5711,6 +5715,7 @@ void cam_ife_mgr_acquire_get_unified_dev_str(struct cam_isp_in_port_info *in,
 	struct cam_isp_in_port_generic_info *gen_port_info)
 {
 	int i;
+	struct cam_isp_out_port_info *out_res = in->data;
 
 	gen_port_info->res_type        =  in->res_type;
 	gen_port_info->lane_type       =  in->lane_type;
@@ -5740,13 +5745,13 @@ void cam_ife_mgr_acquire_get_unified_dev_str(struct cam_isp_in_port_info *in,
 	gen_port_info->num_out_res     =  in->num_out_res;
 
 	for (i = 0; i < in->num_out_res; i++) {
-		gen_port_info->data[i].res_type     = in->data[i].res_type;
-		gen_port_info->data[i].format       = in->data[i].format;
-		gen_port_info->data[i].width        = in->data[i].width;
-		gen_port_info->data[i].height       = in->data[i].height;
-		gen_port_info->data[i].comp_grp_id  = in->data[i].comp_grp_id;
-		gen_port_info->data[i].split_point  = in->data[i].split_point;
-		gen_port_info->data[i].secure_mode  = in->data[i].secure_mode;
+		gen_port_info->data[i].res_type     = out_res[i].res_type;
+		gen_port_info->data[i].format       = out_res[i].format;
+		gen_port_info->data[i].width        = out_res[i].width;
+		gen_port_info->data[i].height       = out_res[i].height;
+		gen_port_info->data[i].comp_grp_id  = out_res[i].comp_grp_id;
+		gen_port_info->data[i].split_point  = out_res[i].split_point;
+		gen_port_info->data[i].secure_mode  = out_res[i].secure_mode;
 	}
 }
 
@@ -6495,6 +6500,7 @@ static int cam_ife_mgr_config_hw(void *hw_mgr_priv,
 	struct cam_hw_config_args *cfg;
 	struct cam_hw_update_entry *cmd;
 	struct cam_cdm_bl_request *cdm_cmd;
+	struct cam_cdm_bl_cmd *cdm_bl_cmd;
 	struct cam_ife_hw_concrete_ctx *c_ctx;
 	struct cam_ife_hw_mgr_ctx *hw_mgr_ctx;
 	struct cam_isp_prepare_hw_update_data *hw_update_data;
@@ -6676,6 +6682,7 @@ static int cam_ife_mgr_config_hw(void *hw_mgr_priv,
 		cdm_cmd->cookie            = cfg->request_id;
 		cdm_cmd->gen_irq_arb       = false;
 		cdm_cmd->genirq_buff       = &hw_update_data->kmd_cmd_buff_info;
+		cdm_bl_cmd                  = cdm_cmd->cmd_flex;
 
 		for (i = 0 ; i < cfg->num_hw_update_entries; i++) {
 			cmd = (cfg->hw_update_entries + i);
@@ -6702,10 +6709,10 @@ static int cam_ife_mgr_config_hw(void *hw_mgr_priv,
 				CAM_ERR(CAM_ISP, "Unexpected BL type %d",
 					cmd->flags);
 
-			cdm_cmd->cmd[i - skip].bl_addr.mem_handle = cmd->handle;
-			cdm_cmd->cmd[i - skip].offset = cmd->offset;
-			cdm_cmd->cmd[i - skip].len = cmd->len;
-			cdm_cmd->cmd[i - skip].arbitrate = false;
+			cdm_bl_cmd[i - skip].bl_addr.mem_handle = cmd->handle;
+			cdm_bl_cmd[i - skip].offset = cmd->offset;
+			cdm_bl_cmd[i - skip].len = cmd->len;
+			cdm_bl_cmd[i - skip].arbitrate = false;
 		}
 		cdm_cmd->cmd_arrary_count = cfg->num_hw_update_entries - skip;
 
@@ -7929,6 +7936,7 @@ static int cam_isp_blob_ubwc_update(
 	struct cam_hw_prepare_update_args     *prepare)
 {
 	struct cam_ubwc_plane_cfg_v1          *ubwc_plane_cfg;
+	struct cam_ubwc_plane_cfg_v1          *ubwc_plane_cfgs;
 	struct cam_kmd_buf_info               *kmd_buf_info;
 	struct cam_ife_hw_concrete_ctx        *ctx = NULL;
 	struct cam_isp_hw_mgr_res             *hw_mgr_res;
@@ -7962,8 +7970,10 @@ static int cam_isp_blob_ubwc_update(
 		CAM_DBG(CAM_ISP, "num_ports= %d", ubwc_config->num_ports);
 
 		kmd_buf_info = blob_info->kmd_buf_info;
+		ubwc_plane_cfgs = &ubwc_config->ubwc_plane_cfg[0][0];
 		for (i = 0; i < ubwc_config->num_ports; i++) {
-			ubwc_plane_cfg = &ubwc_config->ubwc_plane_cfg[i][0];
+			ubwc_plane_cfg = &ubwc_plane_cfgs[i *
+				(CAM_PACKET_MAX_PLANES - 1)];
 			res_id_out = ubwc_plane_cfg->port_type & 0xFF;
 
 			CAM_DBG(CAM_ISP, "UBWC config idx %d, port_type=%d", i,
@@ -8090,6 +8100,7 @@ static int cam_isp_blob_ubwc_update_v2(
 	struct cam_hw_prepare_update_args     *prepare)
 {
 	struct cam_ubwc_plane_cfg_v2          *ubwc_plane_cfg;
+	struct cam_ubwc_plane_cfg_v2          *ubwc_plane_cfgs;
 	struct cam_kmd_buf_info               *kmd_buf_info;
 	struct cam_ife_hw_concrete_ctx        *ctx = NULL;
 	struct cam_isp_hw_mgr_res             *hw_mgr_res;
@@ -8121,8 +8132,10 @@ static int cam_isp_blob_ubwc_update_v2(
 	CAM_DBG(CAM_ISP, "num_ports= %d", ubwc_config->num_ports);
 
 	kmd_buf_info = blob_info->kmd_buf_info;
+	ubwc_plane_cfgs = &ubwc_config->ubwc_plane_cfg[0][0];
 	for (i = 0; i < ubwc_config->num_ports; i++) {
-		ubwc_plane_cfg = &ubwc_config->ubwc_plane_cfg[i][0];
+		ubwc_plane_cfg = &ubwc_plane_cfgs[i *
+			(CAM_PACKET_MAX_PLANES - 1)];
 		res_id_out = ubwc_plane_cfg->port_type & 0xFF;
 
 		CAM_DBG(CAM_ISP, "UBWC config idx %d, port_type=%d", i,
@@ -8751,6 +8764,7 @@ static int cam_isp_blob_hfr_update(
 	enum cam_isp_hw_type                   hw_type)
 {
 	struct cam_isp_port_hfr_config        *port_hfr_config;
+	struct cam_isp_port_hfr_config        *port_hfr_configs;
 	struct cam_kmd_buf_info               *kmd_buf_info;
 	struct cam_ife_hw_mgr_ctx             *hw_mgr_ctx = NULL;
 	struct cam_ife_hw_concrete_ctx        *ctx = NULL;
@@ -8787,8 +8801,9 @@ static int cam_isp_blob_hfr_update(
 	}
 
 	kmd_buf_info = blob_info->kmd_buf_info;
+	port_hfr_configs = hfr_config->port_hfr_config;
 	for (i = 0; i < hfr_config->num_ports; i++) {
-		port_hfr_config = &hfr_config->port_hfr_config[i];
+		port_hfr_config = &port_hfr_configs[i];
 		res_id_out = port_hfr_config->resource_type & 0xFF;
 
 		CAM_DBG(CAM_ISP, "type %d hfr config idx %d, type=%d",
@@ -9225,6 +9240,7 @@ static int cam_isp_blob_ife_clock_update(
 	struct cam_vfe_clock_update_args       clock_upd_args;
 	struct cam_ife_hw_concrete_ctx        *ctx = NULL;
 	uint64_t                               clk_rate = 0;
+	uint64_t                              *rdi_hz = clock_config->rdi_hz;
 	int                                    rc = -EINVAL;
 	uint32_t                               i, j;
 	bool                                   camif_l_clk_updated = false;
@@ -9269,7 +9285,7 @@ static int cam_isp_blob_ife_clock_update(
 				CAM_ISP_HW_VFE_IN_RD) && (hw_mgr_res->res_id
 				<= CAM_ISP_HW_VFE_IN_RDI3))
 				for (j = 0; j < clock_config->num_rdi; j++)
-					clk_rate = max(clock_config->rdi_hz[j],
+					clk_rate = max(rdi_hz[j],
 						clk_rate);
 			else
 				if (hw_mgr_res->res_id != CAM_ISP_HW_VFE_IN_LCR
@@ -9324,6 +9340,7 @@ static int cam_isp_blob_sfe_clock_update(
 	struct cam_sfe_clock_update_args       clock_upd_args;
 	struct cam_ife_hw_concrete_ctx        *ctx = NULL;
 	uint64_t                               clk_rate = 0;
+	uint64_t                              *rdi_hz = clock_config->rdi_hz;
 	int                                    rc = -EINVAL;
 	uint32_t                               i, j;
 	bool                                   l_clk_updated = false;
@@ -9364,7 +9381,7 @@ static int cam_isp_blob_sfe_clock_update(
 				}
 			} else {
 				for (j = 0; j < clock_config->num_rdi; j++)
-					clk_rate = max(clock_config->rdi_hz[j],
+					clk_rate = max(rdi_hz[j],
 						clk_rate);
 			}
 
@@ -10363,9 +10380,10 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 
 		prepare_hw_data = (struct cam_isp_prepare_hw_update_data  *)
 			prepare->priv;
-		clock_config_size = sizeof(struct cam_isp_clock_config) +
-			((clock_config->num_rdi - 1) *
-			sizeof(clock_config->rdi_hz));
+		clock_config_size = sizeof(struct cam_isp_clock_config);
+		if (clock_config->num_rdi > 1)
+			clock_config_size += (clock_config->num_rdi - 1) *
+				sizeof(clock_config->rdi_hz[0]);
 		memcpy(&prepare_hw_data->bw_clk_config.ife_clock_config, clock_config,
 			clock_config_size);
 		prepare_hw_data->bw_clk_config.ife_clock_config_valid = true;
@@ -10456,6 +10474,7 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		struct cam_isp_bw_config_v2    *bw_config_u;
 		struct cam_isp_prepare_hw_update_data   *prepare_hw_data;
 		struct cam_cpas_axi_per_path_bw_vote *path_vote;
+		struct cam_axi_per_path_bw_vote *axi_path;
 		size_t bw_config_size;
 
 		if (blob_size < sizeof(struct cam_isp_bw_config_v2)) {
@@ -10526,19 +10545,20 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		}
 
 		prepare_hw_data = (struct cam_isp_prepare_hw_update_data  *) prepare->priv;
+		axi_path = bw_config->axi_path;
 
 		prepare_hw_data->bw_clk_config.bw_config_v2.usage_type = bw_config->usage_type;
 		prepare_hw_data->bw_clk_config.bw_config_v2.num_paths = bw_config->num_paths;
 
 		for (i = 0; i < bw_config->num_paths; i++) {
 			path_vote = &prepare_hw_data->bw_clk_config.bw_config_v2.axi_path[i];
-			path_vote->usage_data = bw_config->axi_path[i].usage_data;
-			path_vote->transac_type = bw_config->axi_path[i].transac_type;
-			path_vote->path_data_type = bw_config->axi_path[i].path_data_type;
+			path_vote->usage_data = axi_path[i].usage_data;
+			path_vote->transac_type = axi_path[i].transac_type;
+			path_vote->path_data_type = axi_path[i].path_data_type;
 			path_vote->vote_level = 0;
-			path_vote->camnoc_bw = bw_config->axi_path[i].camnoc_bw;
-			path_vote->mnoc_ab_bw = bw_config->axi_path[i].mnoc_ab_bw;
-			path_vote->mnoc_ib_bw = bw_config->axi_path[i].mnoc_ib_bw;
+			path_vote->camnoc_bw = axi_path[i].camnoc_bw;
+			path_vote->mnoc_ab_bw = axi_path[i].mnoc_ab_bw;
+			path_vote->mnoc_ib_bw = axi_path[i].mnoc_ib_bw;
 		}
 
 		ife_mgr_ctx->concr_ctx->bw_config_version = CAM_ISP_BW_CONFIG_V2;
@@ -10551,6 +10571,7 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		struct cam_isp_bw_config_v3    *bw_config_u;
 		struct cam_isp_prepare_hw_update_data   *prepare_hw_data;
 		struct cam_cpas_axi_per_path_bw_vote *path_vote;
+		struct cam_axi_per_path_bw_vote_v2 *axi_path;
 		size_t bw_config_size;
 
 		if (blob_size < sizeof(struct cam_isp_bw_config_v3)) {
@@ -10619,19 +10640,20 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		}
 
 		prepare_hw_data = (struct cam_isp_prepare_hw_update_data  *) prepare->priv;
+		axi_path = bw_config->axi_path;
 
 		prepare_hw_data->bw_clk_config.bw_config_v2.usage_type = bw_config->usage_type;
 		prepare_hw_data->bw_clk_config.bw_config_v2.num_paths = bw_config->num_paths;
 
 		for (i = 0; i < bw_config->num_paths; i++) {
 			path_vote = &prepare_hw_data->bw_clk_config.bw_config_v2.axi_path[i];
-			path_vote->usage_data = bw_config->axi_path[i].usage_data;
-			path_vote->transac_type = bw_config->axi_path[i].transac_type;
-			path_vote->path_data_type = bw_config->axi_path[i].path_data_type;
-			path_vote->vote_level = bw_config->axi_path[i].vote_level;
-			path_vote->camnoc_bw = bw_config->axi_path[i].camnoc_bw;
-			path_vote->mnoc_ab_bw = bw_config->axi_path[i].mnoc_ab_bw;
-			path_vote->mnoc_ib_bw = bw_config->axi_path[i].mnoc_ib_bw;
+			path_vote->usage_data = axi_path[i].usage_data;
+			path_vote->transac_type = axi_path[i].transac_type;
+			path_vote->path_data_type = axi_path[i].path_data_type;
+			path_vote->vote_level = axi_path[i].vote_level;
+			path_vote->camnoc_bw = axi_path[i].camnoc_bw;
+			path_vote->mnoc_ab_bw = axi_path[i].mnoc_ab_bw;
+			path_vote->mnoc_ib_bw = axi_path[i].mnoc_ib_bw;
 		}
 
 		ife_mgr_ctx->concr_ctx->bw_config_version = CAM_ISP_BW_CONFIG_V3;

@@ -7,30 +7,48 @@
 #ifndef _CAM_COMPAT_H_
 #define _CAM_COMPAT_H_
 
-#include <linux/version.h>
 #include <linux/platform_device.h>
 #include <linux/component.h>
 #include <linux/iommu.h>
-#include <linux/qcom_scm.h>
+#include <linux/dma-buf.h>
+#include <linux/interconnect.h>
+#include <linux/of.h>
+#include <linux/of_gpio.h>
+
+int cam_iommu_map(struct iommu_domain *domain,
+	size_t firmware_start, phys_addr_t fw_hdl,
+	size_t firmware_len, int prot);
+ssize_t cam_iommu_map_sg(struct iommu_domain *domain,
+	dma_addr_t iova_start, struct scatterlist *sgl,
+	uint64_t orig_nents, int prot);
+
+static inline int cam_get_gpio_count(struct device_node *of_node)
+{
+	return of_count_phandle_with_args(of_node, "gpios", "#gpio-cells");
+}
+
+static inline int cam_get_gpio(struct device_node *of_node, int index)
+{
+	return of_get_named_gpio(of_node, "gpios", index);
+}
+
+static inline struct icc_path *cam_icc_get_path(struct device *dev,
+	const char *path_name)
+{
+	return of_icc_get(dev, path_name);
+}
+
+#include <linux/firmware/qcom/qcom_scm.h>
 #include <linux/list_sort.h>
-#include <linux/dma-iommu.h>
 #include <soc/qcom/of_common.h>
+
+#ifndef V4L2_SUBDEV_NAME_SIZE
+#define V4L2_SUBDEV_NAME_SIZE 32
+#endif
 
 #include "cam_csiphy_dev.h"
 #include "cam_cpastop_hw.h"
 #include "cam_smmu_api.h"
-
-#if LINUX_VERSION_CODE < KERNEL_VERSION(5, 10, 0)
-#include <linux/ion.h>
-#include <linux/msm_ion.h>
-#define VFL_TYPE_VIDEO VFL_TYPE_GRABBER
-#endif
-
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0) && \
-	LINUX_VERSION_CODE < KERNEL_VERSION(5, 15, 0)
-#include <soc/qcom/of_common.h>
-#include <linux/qcom-dma-mapping.h>
-#endif
 
 struct cam_fw_alloc_info {
 	struct device *fw_dev;
@@ -63,15 +81,9 @@ int cam_cpas_stop_drv_for_dev(const struct device *dev);
 
 int cam_cpas_drv_channel_switch_for_dev(const struct device *dev);
 
-#if LINUX_VERSION_CODE >= KERNEL_VERSION(5, 15, 0)
 int cam_req_mgr_ordered_list_cmp(void *priv,
 	const struct list_head *head_1, const struct list_head *head_2);
 void cam_i3c_driver_remove(struct i3c_device *client);
-#else
-int cam_req_mgr_ordered_list_cmp(void *priv,
-	struct list_head *head_1, struct list_head *head_2);
-int cam_i3c_driver_remove(struct i3c_device *client);
-#endif
 
 long cam_dma_buf_set_name(struct dma_buf *dmabuf, const char *name);
 

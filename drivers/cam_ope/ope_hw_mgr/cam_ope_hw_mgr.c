@@ -601,18 +601,18 @@ static int cam_ope_dump_bls(struct cam_ope_request *ope_req,
 
 	cdm_cmd = ope_req->cdm_cmd;
 	for (i = 0; i < cdm_cmd->cmd_arrary_count; i++) {
-		rc = cam_mem_get_io_buf(cdm_cmd->cmd[i].bl_addr.mem_handle,
+		rc = cam_mem_get_io_buf(cdm_cmd->cmd_flex[i].bl_addr.mem_handle,
 				ope_hw_mgr->iommu_hdl, &iova_addr, &size, NULL);
 		if (rc) {
 			CAM_ERR(CAM_OPE, "get io buf fail 0x%x",
-				cdm_cmd->cmd[i].bl_addr.mem_handle);
+				cdm_cmd->cmd_flex[i].bl_addr.mem_handle);
 			return rc;
 		}
 		dump->bl_entries[dump->num_bls].base =
-			(uint32_t)iova_addr + cdm_cmd->cmd[i].offset;
-		dump->bl_entries[dump->num_bls].len = cdm_cmd->cmd[i].len;
+			(uint32_t)iova_addr + cdm_cmd->cmd_flex[i].offset;
+		dump->bl_entries[dump->num_bls].len = cdm_cmd->cmd_flex[i].len;
 		dump->bl_entries[dump->num_bls].arbitration =
-			cdm_cmd->cmd[i].arbitrate;
+			cdm_cmd->cmd_flex[i].arbitrate;
 		dump->num_bls++;
 	}
 	return 0;
@@ -2680,7 +2680,7 @@ static int cam_ope_mgr_acquire_hw(void *hw_priv, void *hw_acquire_args)
 		CAM_ERR(CAM_ISP, "Out of memory");
 		goto end;
 	}
-	strlcpy(cdm_acquire->identifier, "ope", sizeof("ope"));
+	strscpy(cdm_acquire->identifier, "ope", sizeof("ope"));
 	if (ctx->ope_acquire.dev_type == OPE_DEV_TYPE_OPE_RT) {
 		cdm_acquire->priority = CAM_CDM_BL_FIFO_3;
 		ctx->req_timer_timeout = OPE_REQUEST_RT_TIMEOUT;
@@ -3108,6 +3108,7 @@ static int cam_ope_packet_generic_blob_handler(void *user_data,
 	struct cam_ope_clk_bw_request *clk_info;
 	struct ope_clk_bw_request_v2 *soc_req_v2;
 	struct cam_ope_clk_bw_req_internal_v2 *clk_info_v2;
+	struct cam_axi_per_path_bw_vote *axi_path;
 	struct ope_cmd_generic_blob *blob;
 	struct cam_ope_ctx *ctx_data;
 	uint32_t index;
@@ -3134,7 +3135,8 @@ static int cam_ope_packet_generic_blob_handler(void *user_data,
 		}
 
 		soc_req_v2 = (struct ope_clk_bw_request_v2 *)blob_data;
-		if (soc_req_v2->num_paths > CAM_OPE_MAX_PER_PATH_VOTES) {
+		if (!soc_req_v2->num_paths ||
+			soc_req_v2->num_paths > CAM_OPE_MAX_PER_PATH_VOTES) {
 			CAM_ERR(CAM_OPE, "Invalid num paths: %d",
 				soc_req_v2->num_paths);
 			return -EINVAL;
@@ -3170,17 +3172,18 @@ static int cam_ope_packet_generic_blob_handler(void *user_data,
 		clk_info_v2->frame_cycles = soc_req_v2->frame_cycles;
 		clk_info_v2->rt_flag = soc_req_v2->rt_flag;
 		clk_info_v2->num_paths = soc_req_v2->num_paths;
+		axi_path = soc_req_v2->axi_path;
 
 		for (i = 0; i < soc_req_v2->num_paths; i++) {
-			clk_info_v2->axi_path[i].usage_data = soc_req_v2->axi_path[i].usage_data;
+			clk_info_v2->axi_path[i].usage_data = axi_path[i].usage_data;
 			clk_info_v2->axi_path[i].transac_type =
-				soc_req_v2->axi_path[i].transac_type;
+				axi_path[i].transac_type;
 			clk_info_v2->axi_path[i].path_data_type =
-				soc_req_v2->axi_path[i].path_data_type;
+				axi_path[i].path_data_type;
 			clk_info_v2->axi_path[i].vote_level = 0;
-			clk_info_v2->axi_path[i].camnoc_bw = soc_req_v2->axi_path[i].camnoc_bw;
-			clk_info_v2->axi_path[i].mnoc_ab_bw = soc_req_v2->axi_path[i].mnoc_ab_bw;
-			clk_info_v2->axi_path[i].mnoc_ib_bw = soc_req_v2->axi_path[i].mnoc_ib_bw;
+			clk_info_v2->axi_path[i].camnoc_bw = axi_path[i].camnoc_bw;
+			clk_info_v2->axi_path[i].mnoc_ab_bw = axi_path[i].mnoc_ab_bw;
+			clk_info_v2->axi_path[i].mnoc_ib_bw = axi_path[i].mnoc_ib_bw;
 		}
 
 		/* Use v1 structure for clk fields */
