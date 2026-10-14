@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/types.h>
 #include <linux/mutex.h>
+#include <linux/overflow.h>
 #include <linux/slab.h>
 #include <linux/dma-buf.h>
 #include <linux/version.h>
@@ -392,15 +393,23 @@ void *cam_mem_trace_alloc(size_t size, gfp_t gfp_flags,
 	struct cam_mem_trace_header *trace_header;
 	struct cam_mem_trace_footer *trace_footer;
 
-	alloc_sz = size + sizeof(struct cam_mem_trace_header)
-		+ sizeof(struct cam_mem_trace_footer);
+	if (check_add_overflow(size, sizeof(struct cam_mem_trace_header),
+		&alloc_sz) ||
+		check_add_overflow(alloc_sz, sizeof(struct cam_mem_trace_footer),
+		&alloc_sz)) {
+		CAM_ERR(CAM_MEM,
+			"Mem trace size overflow, size: %zu header: %zu footer: %zu",
+			size, sizeof(struct cam_mem_trace_header),
+			sizeof(struct cam_mem_trace_footer));
+		return NULL;
+	}
 
 	if (force_kalloc)
 		header_kva = kzalloc(alloc_sz, gfp_flags);
 	else
 		header_kva = kvzalloc(alloc_sz, gfp_flags);
 	if (!header_kva) {
-		CAM_ERR(CAM_MEM, "Failed to alloc mem with size: %lu bytes", size);
+		CAM_ERR(CAM_MEM, "Failed to alloc mem with size: %zu bytes", size);
 		return NULL;
 	}
 
