@@ -4136,6 +4136,7 @@ int cam_mem_mgr_send_all_buffers_to_presil(int32_t iommu_hdl)
 						idx, CAM_BUFQ_GET(idx)->fd,
 						CAM_BUFQ_GET(idx)->buf_handle,
 						CAM_BUFQ_GET(idx)->flags);
+					break;
 				}
 			}
 
@@ -4148,6 +4149,19 @@ int cam_mem_mgr_send_all_buffers_to_presil(int32_t iommu_hdl)
 
 			rc = cam_mem_mgr_send_buffer_to_presil(iommu_hdl,
 				CAM_BUFQ_GET(idx)->buf_handle);
+			if (rc) {
+				CAM_ERR(CAM_PRESIL, "Failed to send buffer i:%d handle:0x%0x rc:%d",
+					idx, CAM_BUFQ_GET(idx)->buf_handle, rc);
+				return rc;
+			}
+
+			if (fd_already_sent_count >= ARRAY_SIZE(fd_already_sent)) {
+				CAM_ERR(CAM_PRESIL,
+					"fd_already_sent cache full (%zu), unable to track FD %d",
+					ARRAY_SIZE(fd_already_sent), CAM_BUFQ_GET(idx)->fd);
+				return -ENOSPC;
+			}
+
 			fd_already_sent[fd_already_sent_count++] = CAM_BUFQ_GET(idx)->fd;
 
 		} else {
