@@ -26,6 +26,10 @@
 /*TFE TOP DEFINITIONS*/
 #define AIS_TFE_HW_RESET_HW_AND_REG_VAL       0x1
 #define AIS_TFE_HW_RESET_HW_VAL               0x10000
+/* WE_SRC_GRP0_HW_RST, +rup_group_id for the other groups */
+#define AIS_TFE_RESET_WE_SRC_GRP_0_SHFT	17
+
+#define AIS_VFE_BUS_OVERFLOW_CLEAR_CMD		0x1
 
 
 /*TFE BUS DEFINITIONS*/
@@ -897,8 +901,12 @@ int ais_tfe_stop(void *hw_priv, void *stop_args, uint32_t arg_size)
 	struct ais_tfe_bus_reg_offset_bus_client  *client_regs = NULL;
 	struct ais_tfe_bus_ver2_vfe_out_hw_info *tfe_out_hw_info = NULL;
 	uint32_t rdi_comp_done_shift = 0;
+	uint32_t wm_last_consumed = 0;
+	uint32_t reset_val = 0;
 	uint32_t val = 0;
 	int rc = 0;
+	int rc_reset = 0;
+	int i;
 
 	if (!hw_priv || !stop_args ||
 		(arg_size != sizeof(struct ais_ife_rdi_stop_args))) {
@@ -944,13 +952,14 @@ int ais_tfe_stop(void *hw_priv, void *stop_args, uint32_t arg_size)
 	val &= ~(0x1 << rdi_reg_data->rdi_out_enable_shift);
 	cam_io_w_mb(val, core_info->mem_base + rdi_reg->rdi_module_config);
 
-	/* Disable WM and reg-update*/
-	val = cam_io_r_mb(core_info->mem_base + rdi_reg->reg_update_cmd);
-	val &= ~rdi_reg_data->reg_update_cmd_data;
-	cam_io_w_mb(val, core_info->mem_base + rdi_reg->reg_update_cmd);
-
+	/*
+	 * Disable the write master and commit it.
+	 */
 	rdi_path->en_cfg = 0;
 	cam_io_w_mb(rdi_path->en_cfg, core_info->mem_base + client_regs->cfg);
+	val = cam_io_r_mb(core_info->mem_base + rdi_reg->reg_update_cmd);
+	val |= rdi_reg_data->reg_update_cmd_data;
+	cam_io_w_mb(val, core_info->mem_base + rdi_reg->reg_update_cmd);
 
 	/*Update TFE mask*/
 	core_info->irq_mask0 &= ~rdi_reg_data->subscribe_irq_mask[0];
@@ -958,9 +967,10 @@ int ais_tfe_stop(void *hw_priv, void *stop_args, uint32_t arg_size)
 	ais_tfe_irq_config(core_info, rdi_reg_data->subscribe_irq_mask,
 			top_irq_reg->num_registers, false);
 
-	/*Disable bus WR mask*/
-	rdi_comp_done_shift = stop_cmd->path +
-						bus_hw_info->rdi_client_offset +
+	/*
+	 * Disable the bus WR mask of this client.
+	 */
+	rdi_comp_done_shift = client_regs->comp_group +
 						bus_hw_info->comp_done_shift;
 	core_info->bus_wr_mask0 &= ~(1 << rdi_comp_done_shift);
 	/* Update the composite regupdate mask in bus irq mask*/
@@ -969,25 +979,75 @@ int ais_tfe_stop(void *hw_priv, void *stop_args, uint32_t arg_size)
 		core_info->mem_base +
 		bus_hw_irq_regs[AIS_TFE_BUS_IRQ_REG0].mask_reg_offset);
 
-	/* issue bus wr reset and wait for reset ack */
+	ais_tfe_irq_config(core_info, top_hw_info->top_irq_reset_mask,
+			top_irq_reg->num_registers, true);
+
+	/*
+	 * Consume whatever TOP status is pending, so that the ack which completes
+	 * the wait below belongs to the reset issued below.
+	 */
+	for (i = 0; i < top_irq_reg->num_registers; i++)
+		cam_io_w_mb(cam_io_r_mb(core_info->mem_base +
+				top_irq_reg->irq_reg_set[i].status_reg_offset),
+			core_info->mem_base +
+			top_irq_reg->irq_reg_set[i].clear_reg_offset);
+
+	cam_io_w_mb(top_irq_reg->global_clear_bitmask,
+			core_info->mem_base + top_irq_reg->global_clear_offset);
+
 	reinit_completion(&vfe_hw->hw_complete);
 
-	/* reset the rdi path */
-	cam_io_w_mb((top_hw_info->rdi_path_reset_val << stop_cmd->path),
-			core_info->mem_base + top_hw_info->common_reg->global_reset_cmd);
+	wm_last_consumed = cam_io_r_mb(core_info->mem_base +
+			client_regs->status0);
 
-	/* Wait for completion or timeout of 100ms */
-	rc = wait_for_completion_timeout(&vfe_hw->hw_complete,
-					msecs_to_jiffies(100));
-	if (rc) {
-		if (rc < 50)
-			CAM_WARN(CAM_ISP,
-				"System getting overload. Bus WR reset left time %d ms",
-				rc);
-		rc = 0;
-	} else {
-		CAM_WARN(CAM_ISP, "Reset Bus WR timeout");
-	}
+	/*
+	 * Reset the RDI pipeline of this path together with the write engine
+	 * source group of its output, in one command.
+	 */
+	reset_val = (top_hw_info->rdi_path_reset_val << stop_cmd->path) |
+			(1 << (AIS_TFE_RESET_WE_SRC_GRP_0_SHFT +
+				tfe_out_hw_info->rup_group_id));
+
+	cam_io_w_mb(reset_val,
+		core_info->mem_base + top_hw_info->common_reg->global_reset_cmd);
+
+	rc_reset = wait_for_completion_timeout(&vfe_hw->hw_complete,
+			msecs_to_jiffies(100));
+
+	if (!rc_reset)
+		CAM_ERR(CAM_ISP,
+			"IFE%d RDI%d stop: write master reset 0x%x timeout, last_consumed 0x%x -> 0x%x",
+			core_info->vfe_idx, stop_cmd->path, reset_val,
+			wm_last_consumed,
+			cam_io_r_mb(core_info->mem_base + client_regs->status0));
+
+	for (i = 0; i < top_irq_reg->num_registers; i++)
+		cam_io_w_mb(cam_io_r_mb(core_info->mem_base +
+				top_irq_reg->irq_reg_set[i].status_reg_offset),
+			core_info->mem_base +
+			top_irq_reg->irq_reg_set[i].clear_reg_offset);
+
+	cam_io_w_mb(top_irq_reg->global_clear_bitmask,
+			core_info->mem_base + top_irq_reg->global_clear_offset);
+
+	/*
+	 * Clear the BUS overflow latch as well: it belongs to the session being
+	 * torn down, and leaving it set makes the overflow status reported by the
+	 * next session look like an overflow that never happened there.
+	 */
+	cam_io_w_mb(AIS_VFE_BUS_OVERFLOW_CLEAR_CMD,
+		core_info->mem_base +
+		bus_hw_info->common_reg.bus_overflow_clear_cmd);
+
+	/* Disable the reset ack irq again */
+	ais_tfe_irq_config(core_info, top_hw_info->top_irq_reset_mask,
+			top_irq_reg->num_registers, false);
+
+	rdi_path->en_cfg = 0;
+	cam_io_w_mb(rdi_path->en_cfg, core_info->mem_base + client_regs->cfg);
+	val = cam_io_r_mb(core_info->mem_base + rdi_reg->reg_update_cmd);
+	val |= rdi_reg_data->reg_update_cmd_data;
+	cam_io_w_mb(val, core_info->mem_base + rdi_reg->reg_update_cmd);
 
 #if 0
 	/*
@@ -2217,6 +2277,7 @@ irqreturn_t ais_tfe_irq(int irq_num, void *data)
 	uint32_t ccif_violation = 0;
 	uint32_t overflow_status = 0;
 	uint32_t image_sz_violation = 0;
+	bool     wr_drained = false;
 	int i = 0;
 
 	if (!data)
@@ -2292,6 +2353,39 @@ irqreturn_t ais_tfe_irq(int irq_num, void *data)
 		work_data.ts =
 			(uint64_t)((ts.tv_sec * 1000000000) + ts.tv_nsec);
 
+		/*
+		 * Recover a bus WR frame done whose relay to TOP was lost.
+		 */
+		if (!(ife_status[0] & top_hw_info->wr_bus_mask)) {
+			uint32_t wr_status0 = cam_io_r_mb(core_info->mem_base +
+				bus_irq_reg->irq_reg_set[
+					AIS_TFE_BUS_IRQ_REG0].status_reg_offset);
+
+			if (wr_status0 & bus_hw_info->comp_buf_done_mask) {
+				for (i = 0; i < bus_irq_reg->num_registers; i++)
+					bus_status[i] = cam_io_r_mb(
+						core_info->mem_base +
+						bus_irq_reg->irq_reg_set[i].
+							status_reg_offset);
+
+				for (i = 0; i < bus_irq_reg->num_registers; i++)
+					cam_io_w_mb(bus_status[i],
+						core_info->mem_base +
+						bus_irq_reg->irq_reg_set[i].
+							clear_reg_offset);
+
+				cam_io_w_mb(bus_irq_reg->global_clear_bitmask,
+					core_info->mem_base +
+					bus_irq_reg->global_clear_offset);
+
+				wr_drained = true;
+
+				CAM_WARN_RATE_LIMIT(CAM_ISP,
+					"IFE%d bus WR status0 0x%x held a frame done with no TOP WR BUS bit, drained it instead of losing the frame",
+					core_info->vfe_idx, wr_status0);
+			}
+		}
+
 		if (ife_status[1] & top_hw_info->sof_irq_mask) {
 			//RDI SOF
 			//fill HW timestamp for each RDI path
@@ -2317,7 +2411,8 @@ irqreturn_t ais_tfe_irq(int irq_num, void *data)
 			ais_tfe_dispatch_irq(vfe_hw, &work_data);
 		}
 
-		if (ife_status[0] & top_hw_info->wr_bus_mask) {
+		if (wr_drained ||
+				(ife_status[0] & top_hw_info->wr_bus_mask)) {
 			int rc = 0;
 
 			work_data.ccif_violation = ccif_violation;
