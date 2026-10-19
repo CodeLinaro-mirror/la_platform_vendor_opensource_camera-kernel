@@ -3685,6 +3685,13 @@ static int cam_ife_hw_mgr_acquire_res_ife_out_rdi(
 		num_out_res = in_port->num_out_res;
 	}
 
+	if (!ife_ctx->res_list_ife_out) {
+		CAM_ERR(CAM_ISP,
+			"IFE out res list NULL in RDI acquire ctx_idx:%u",
+			ife_ctx->ctx_index);
+		return -EINVAL;
+	}
+
 	/* take left resource */
 	vfe_in_res_id = ife_src_res->hw_res[0]->res_id;
 
@@ -3817,6 +3824,13 @@ static int cam_ife_hw_mgr_acquire_res_vife_out_pixel(
 	struct cam_isp_out_port_generic_info     *out_port;
 	struct cam_isp_hw_mgr_res                *ife_out_res;
 	struct cam_hw_intf                       *hw_intf;
+
+	if (!ife_ctx->res_list_ife_out) {
+		CAM_ERR(CAM_ISP,
+			"IFE out res list NULL in pixel acquire ctx_idx:%u",
+			ife_ctx->ctx_index);
+		return -EINVAL;
+	}
 
 	for (i = 0; i < in_port->num_out_res; i++) {
 		out_port = &in_port->data[i];
