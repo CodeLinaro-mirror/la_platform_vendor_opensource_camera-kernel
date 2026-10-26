@@ -135,8 +135,8 @@ static int cam_ife_hw_mgr_start_ife_out_res_stream_grp(int grp_cfg_index,
 static int cam_ife_hw_mgr_ife_src_start_hw_stream_grp(int grp_cfg_index,
 	bool multi_stream_perport);
 
-static int cam_ife_mgr_csid_start_hw_stream_grp(int grp_cfg_index, bool is_internal_start,
-	bool multi_stream_perport);
+static int cam_ife_mgr_csid_start_hw_stream_grp(struct cam_ife_hw_mgr_ctx *ctx,
+	int grp_cfg_index, bool is_internal_start, bool multi_stream_perport);
 
 static int cam_ife_mgr_enable_irq(struct cam_ife_hw_mgr_ctx *ctx, bool is_internal_start);
 
@@ -10746,6 +10746,7 @@ static int cam_ife_mgr_stop_hw_res_stream_grp(
 }
 
 static int cam_ife_mgr_start_hw_res_stream_grp(
+	struct cam_ife_hw_mgr_ctx *ctx,
 	int          grp_cfg_index,
 	bool          is_internal_start,
 	bool          multi_stream_perport)
@@ -10765,7 +10766,8 @@ static int cam_ife_mgr_start_hw_res_stream_grp(
 	}
 
 	/* Start the IFE CSID HW devices */
-	rc = cam_ife_mgr_csid_start_hw_stream_grp(grp_cfg_index, is_internal_start, multi_stream_perport);
+	rc = cam_ife_mgr_csid_start_hw_stream_grp(ctx, grp_cfg_index, is_internal_start,
+		multi_stream_perport);
 	if (rc) {
 		CAM_ERR(CAM_ISP, "Can not start CSID RES");
 		goto end;
@@ -10814,7 +10816,7 @@ static int cam_ife_hw_mgr_res_stream_on_off_grp_cfg(
 
 		if (!grp_cfg->stream_on_cnt ||
 			start_isp->start_only) {
-			rc = cam_ife_mgr_start_hw_res_stream_grp(i,
+			rc = cam_ife_mgr_start_hw_res_stream_grp(ctx, i,
 				start_isp->is_internal_start,
 				ctx->flags.multi_stream_perport);
 			if (rc) {
@@ -11421,6 +11423,7 @@ err:
 }
 
 static int cam_ife_mgr_csid_start_hw_stream_grp(
+	struct cam_ife_hw_mgr_ctx *ctx,
 	int           grp_cfg_index,
 	bool          is_internal_start,
 	bool          multi_stream_perport)
@@ -11432,6 +11435,9 @@ static int cam_ife_mgr_csid_start_hw_stream_grp(
 	struct cam_hw_intf             *hw_intf;
 	uint32_t  cnt;
 	int rc = 0;
+	bool is_secure = false;
+
+	memset(&start_args, 0, sizeof(start_args));
 
 	/*check if any resources are not acquired, start them also */
 	if (list_empty(&g_ife_sns_grp_cfg.grp_cfg[grp_cfg_index]->res_ife_csid_list)) {
@@ -11448,9 +11454,12 @@ static int cam_ife_mgr_csid_start_hw_stream_grp(
 
 			isp_res->is_per_port_start = true;
 			isp_res->multi_stream_perport = multi_stream_perport;
-			CAM_DBG(CAM_ISP, "csid[%u] res:%s res_id %d cnt %u",
+			if (hw_mgr_res->is_secure)
+				is_secure = true;
+			CAM_DBG(CAM_ISP, "csid[%u] res:%s res_id %d cnt %u is_secure: %s",
 				isp_res->hw_intf->hw_idx,
-				isp_res->res_name, isp_res->res_id, cnt);
+				isp_res->res_name, isp_res->res_id, cnt,
+				CAM_BOOL_TO_YESNO(is_secure));
 			res[cnt] = isp_res;
 			cnt++;
 		}
@@ -11459,6 +11468,14 @@ static int cam_ife_mgr_csid_start_hw_stream_grp(
 			hw_intf =  res[0]->hw_intf;
 			start_args.num_res = cnt;
 			start_args.node_res = res;
+			if (ctx->cdm_hw_idx < 0) {
+				CAM_ERR(CAM_ISP,
+					"CSID[%u], physical CDM hw_idx is invalid: %d on ctx: %u",
+					hw_intf->hw_idx, ctx->cdm_hw_idx, ctx->ctx_index);
+				return -EINVAL;
+			}
+			start_args.cdm_hw_idx = ctx->cdm_hw_idx;
+			start_args.is_secure = is_secure;
 			start_args.is_internal_start = is_internal_start;
 			start_args.is_per_port_start = true;
 			rc = hw_intf->hw_ops.start(hw_intf->hw_priv, &start_args,
