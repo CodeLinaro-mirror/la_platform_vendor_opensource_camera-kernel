@@ -2951,6 +2951,7 @@ static void cam_ife_hw_mgr_put_bus_comp_grp_ref(
 {
 	uint32_t i;
 
+	mutex_lock(&g_ife_hw_mgr.ctx_mutex);
 	for (i = 0; i < CAM_IFE_HW_NUM_MAX; i++) {
 		if (!(ife_ctx->vfe_bus_comp_grp_hw_idx_mask & BIT(i)))
 			continue;
@@ -2978,6 +2979,7 @@ static void cam_ife_hw_mgr_put_bus_comp_grp_ref(
 		}
 	}
 	ife_ctx->sfe_bus_comp_grp_hw_idx_mask = 0;
+	mutex_unlock(&g_ife_hw_mgr.ctx_mutex);
 }
 
 
@@ -4651,6 +4653,8 @@ static int cam_ife_hw_mgr_acquire_res_sfe_out(
 	sfe_res_iterator = list_first_entry(&ife_ctx->res_list_sfe_src,
 		struct cam_isp_hw_mgr_res, list);
 	hw_idx = sfe_res_iterator->hw_res[CAM_ISP_HW_SPLIT_LEFT]->hw_intf->hw_idx;
+
+	mutex_lock(&g_ife_hw_mgr.ctx_mutex);
 	if (!(ife_ctx->sfe_bus_comp_grp_hw_idx_mask & BIT(hw_idx))) {
 		if (!ife_ctx->hw_mgr->sfe_bus_comp_grp[hw_idx]) {
 			ife_ctx->hw_mgr->sfe_bus_comp_grp[hw_idx] = CAM_MEM_ZALLOC_ARRAY(
@@ -4658,15 +4662,14 @@ static int cam_ife_hw_mgr_acquire_res_sfe_out(
 				sizeof(struct cam_isp_context_comp_record), GFP_KERNEL);
 			if (!ife_ctx->hw_mgr->sfe_bus_comp_grp[hw_idx]) {
 				CAM_ERR(CAM_CTXT, "No memory for sfe_bus_comp_grp hw_idx: %u", hw_idx);
+				mutex_unlock(&g_ife_hw_mgr.ctx_mutex);
 				return -ENOMEM;
 			}
-		} else {
-			memset(ife_ctx->hw_mgr->sfe_bus_comp_grp[hw_idx], 0,
-				sizeof(struct cam_isp_context_comp_record) * CAM_SFE_BUS_COMP_NUM_MAX);
 		}
 		ife_ctx->hw_mgr->sfe_bus_comp_grp_ref_cnt[hw_idx]++;
 		ife_ctx->sfe_bus_comp_grp_hw_idx_mask |= BIT(hw_idx);
 	}
+	mutex_unlock(&g_ife_hw_mgr.ctx_mutex);
 
 	list_for_each_entry(sfe_res_iterator,
 		&ife_ctx->res_list_sfe_src, list) {
@@ -4746,6 +4749,7 @@ static int cam_ife_hw_mgr_acquire_res_ife_out(
 		 * hw_idx is allocated/reset, not just the first list entry's.
 		 */
 		hw_idx = ife_src_res->hw_res[CAM_ISP_HW_SPLIT_LEFT]->hw_intf->hw_idx;
+		mutex_lock(&g_ife_hw_mgr.ctx_mutex);
 		if (!vfe_bus_comp_grp_reset[hw_idx]) {
 			if (!(ife_ctx->vfe_bus_comp_grp_hw_idx_mask & BIT(hw_idx))) {
 				if (!ife_ctx->hw_mgr->vfe_bus_comp_grp[hw_idx]) {
@@ -4755,18 +4759,16 @@ static int cam_ife_hw_mgr_acquire_res_ife_out(
 					if (!ife_ctx->hw_mgr->vfe_bus_comp_grp[hw_idx]) {
 						CAM_ERR(CAM_CTXT, "No memory for vfe_bus_comp_grp hw_idx: %u",
 							hw_idx);
+						mutex_unlock(&g_ife_hw_mgr.ctx_mutex);
 						return -ENOMEM;
 					}
-				} else {
-					memset(ife_ctx->hw_mgr->vfe_bus_comp_grp[hw_idx], 0,
-						sizeof(struct cam_isp_context_comp_record) *
-						CAM_IFE_BUS_COMP_NUM_MAX);
 				}
 				ife_ctx->hw_mgr->vfe_bus_comp_grp_ref_cnt[hw_idx]++;
 				ife_ctx->vfe_bus_comp_grp_hw_idx_mask |= BIT(hw_idx);
 			}
 			vfe_bus_comp_grp_reset[hw_idx] = true;
 		}
+		mutex_unlock(&g_ife_hw_mgr.ctx_mutex);
 
 		switch (ife_src_res->res_id) {
 		case CAM_ISP_HW_VFE_IN_CAMIF:
