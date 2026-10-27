@@ -140,7 +140,7 @@ int cam_sensor_fsync_configure_blob(struct cam_sensor_ctrl_t *s_ctrl,
 			sync_info->operational_mode);
 		return -EINVAL;
 	}
-	
+
 	return 0;
 }
 
@@ -263,10 +263,6 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 			 timer->trigger_cntrl_info.repeat_freq_info.number_of_frames);
 	}
 
-
-	if (sync_info->operational_mode == CCI_TIMER_MODE_SYNC_WITH_SINGLE_QUEUE)
-		cam_sensor_fsync_configure_blob(s_ctrl, num_timers);
-
 	if (s_ctrl->io_master_info.master_type == CCI_MASTER) {
 		uint32_t idx = s_ctrl->last_updated_req % MAX_PER_FRAME_ARRAY;
 		struct cam_sensor_fsync_slot *slot;
@@ -280,10 +276,10 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 		slot = &s_ctrl->per_frame_fsync[idx];
 
 		/*
-			* D1 (deferred): only timer[0] is converted here.
-			* Multi-timer support (timers 1 and 2) will be added
-			* as part of the fsync object redesign.
-			*/
+		 * D1 (deferred): only timer[0] is converted here.
+		 * Multi-timer support (timers 1 and 2) will be added
+		 * as part of the fsync object redesign.
+		 */
 		rc = cam_cci_timing_schema_to_cmd_buf(
 			&sync_info->cci_timer_info_flex[0].timer_info,
 			&slot->cmd_buf[0],
@@ -330,10 +326,12 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 	 * tag. A newer blob overwrites this the same way it overwrites the ring
 	 * slot, so it never serves stale data once a real update arrives.
 	 */
-	s_ctrl->sync_cfg = *sync_info;
-	s_ctrl->has_sync_cfg = true;
+	if (timer->trigger_cntrl_info.repeat_freq_info.freq_mode == CCI_TIMER_INFINITE_FRAME) {
+		s_ctrl->sync_cfg = *sync_info;
+		s_ctrl->has_sync_cfg = true;
+	}
 
-	CAM_INFO(CAM_SENSOR,
+	CAM_DBG(CAM_SENSOR,
 		 "SYNC_INFO: decode OK - mode=%d num_timers=%u req_id=%lld "
 		 "cached into per_frame_fsync[%u]"
 		 "has_sync_cfg :%d",
@@ -505,16 +503,6 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 		CAM_ERR(CAM_SENSOR,
 			"Sensor[%s] GPIO fsync failed rc=%d req_id=%lld",
 			s_ctrl->sensor_name, rc, req_id);
-
-	/*
-	 * Do NOT clear the ring slot here. Each arm resolves from the
-	 * (req_id-1) slot, so the slot just consumed must remain valid for the
-	 * NEXT frame's arm to find it. Slots are naturally overwritten when the
-	 * decode path reuses the same offset (MAX_PER_FRAME_ARRAY frames later),
-	 * and every read is guarded by an exact request_id match, so a lingering
-	 * slot can never be mis-served to a different request. sync_cfg is
-	 * likewise left set for the fixed-line/manual fallback.
-	 */
 
 	return rc;
 }

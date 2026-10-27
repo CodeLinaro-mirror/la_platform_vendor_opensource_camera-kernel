@@ -93,6 +93,8 @@ static int cam_sensor_update_req_mgr(
 	int rc = 0;
 	uint32_t offset;
 	struct cam_req_mgr_add_request add_req;
+	struct cci_sync_info      *sync_info  = NULL;
+	struct cci_timer_sync_info *timer      = NULL;
 
 	memset(&add_req, 0, sizeof(add_req));
 	add_req.link_hdl = s_ctrl->bridge_intf.link_hdl;
@@ -102,19 +104,15 @@ static int cam_sensor_update_req_mgr(
 		csl_packet->header.request_id);
 	add_req.dev_hdl = s_ctrl->bridge_intf.device_hdl;
 
-	/*
-	 * Request the CCI GPIO fsync queue be armed at EOF (see
-	 * cam_sensor_apply_fsync_eof). Only for CCI_MASTER requests carrying
-	 * fresh or cache-reused fsync data.
-	 */
 	offset = csl_packet->header.request_id % MAX_PER_FRAME_ARRAY;
-	if (s_ctrl->io_master_info.master_type == CCI_MASTER &&
-		((s_ctrl->per_frame_fsync &&
-		  s_ctrl->per_frame_fsync[offset].is_valid &&
-		  s_ctrl->per_frame_fsync[offset].request_id ==
-			  (int64_t)csl_packet->header.request_id) ||
-		 s_ctrl->has_sync_cfg)) {
-		CAM_INFO(CAM_SENSOR, "ADDING REQ:%d WITH EOF EXTRA APPLY", csl_packet->header.request_id);
+
+	sync_info = &s_ctrl->sync_cfg;
+
+	timer = &sync_info->cci_timer_info_flex[0];
+	if ((s_ctrl->io_master_info.master_type == CCI_MASTER) &&
+		(timer->trigger_cntrl_info.repeat_freq_info.freq_mode == CCI_TIMER_INFINITE_FRAME) &&
+		(s_ctrl->has_sync_cfg)) {
+		CAM_DBG(CAM_SENSOR, "ADDING REQ:%d WITH EOF EXTRA APPLY", csl_packet->header.request_id);
 		add_req.eof_extra_apply = true;
 	}
 
@@ -2574,8 +2572,8 @@ static int32_t cam_sensor_apply_fsync_eof(struct cam_sensor_ctrl_t *s_ctrl,
 	int32_t rc;
 	int64_t next_req_id = req_id + 1;
 
-	CAM_ERR(CAM_SENSOR, "Enter req_id%llu", req_id);
-	
+	CAM_DBG(CAM_SENSOR, "Enter req_id%llu", req_id);
+
 	if (s_ctrl->io_master_info.master_type != CCI_MASTER)
 		return 0;
 
@@ -2593,8 +2591,6 @@ static int32_t cam_sensor_apply_fsync_eof(struct cam_sensor_ctrl_t *s_ctrl,
 			"fsync EOF re-arm failed for req %lld rc=%d",
 			next_req_id, rc);
 
-	CAM_ERR(CAM_SENSOR, "Exit");
-	
 	return rc;
 }
 
@@ -3089,18 +3085,15 @@ int cam_sensor_external_trigger(struct cam_req_mgr_extern_trigger *external_trig
 		s_ctrl->sensor_name, s_ctrl->soc_info.index,
 		s_ctrl->last_applied_req, external_trigger->req_id);
 
-	// This is wrong.. for TFH usecase
-	// Fix it
-	/*
-	 * The CCI GPIO fsync queue is no longer armed here. This callback runs
-	 * on the SOF apply path, i.e. right before the very SOF whose WAIT_SYNC
-	 * line target it must watch - on hardware a marker anchored near the
-	 * frame's first active line fired ~454us early, consistent with the
-	 * WAIT_SYNC unit appearing already-satisfied when armed that close to
-	 * its own target frame. The arm now happens at EOF of the previous
-	 * frame instead (cam_sensor_apply_fsync_eof), which gives WAIT_SYNC the
-	 * full vertical-blanking interval of margin.
-	 */
+	mutex_lock(&(s_ctrl->cam_sensor_mutex));
+	if (s_ctrl->io_master_info.master_type == CCI_MASTER) {
+		rc = cam_sensor_fsync_apply(s_ctrl, external_trigger->req_id);
+		if (rc < 0)
+			CAM_ERR(CAM_SENSOR,
+				"[%s] fsync apply failed rc=%d req_id=%lld",
+				s_ctrl->sensor_name, rc, external_trigger->req_id);
+	}
+	mutex_unlock(&(s_ctrl->cam_sensor_mutex));
 
 	return rc;
 }
