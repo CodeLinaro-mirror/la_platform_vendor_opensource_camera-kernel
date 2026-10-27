@@ -3211,7 +3211,7 @@ int cam_sensor_util_validate_pulse_durations(struct cci_gpio_timing_schema *sche
 		schema->event_count, frame_time_us);
 
 	for (i = 0; i < schema->event_count; i++) {
-		int gpio_idx = cam_sensor_util_get_gpio_index(schema->events[i].gpio_number);
+		int gpio_idx = cam_sensor_util_remap_timer_to_gpioq_mask(schema->events[i].gpio_number);
 		uint32_t id;
 
 		if (gpio_idx < 0 || gpio_idx >= MAX_GPIO_INDEX) {

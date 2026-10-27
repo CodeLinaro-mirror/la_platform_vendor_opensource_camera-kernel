@@ -51,6 +51,99 @@ static int cam_sensor_fsync_publish_vc_dt(struct cam_sensor_ctrl_t *s_ctrl,
 	return rc;
 }
 
+int cam_sensor_fsync_configure_blob(struct cam_sensor_ctrl_t *s_ctrl,
+	uint32_t num_timers)
+{
+	int rc = 0;
+
+	struct cci_sync_info *sync_info = &s_ctrl->sync_cfg;
+  	/* Step 5: Mode-specific cross-field validation and cmd_buf conversion */
+	switch (sync_info->operational_mode) {
+	case CCI_TIMER_MODE_SYNC_WITH_SINGLE_QUEUE:
+		return 0;
+		break;
+	case CCI_TIMER_MODE_SYNC_INDEPENDENT:
+	case CCI_TIMER_MODE_SYNC_WITH_MULTI_QUEUE:
+	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_GPIO_INPUT:
+	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_I2C_QUEUE_INPUT:
+		CAM_ERR(CAM_SENSOR, "SYNC_INFO: unsupported operationalMode %d",
+			sync_info->operational_mode);
+		return -EOPNOTSUPP;
+	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT: {
+		/*
+		 * CSID driven sync: publish the VC/DT the sensor wants CID based
+		 * fsync on to CRM. The ISP/CSID looks up the CID it programmed for
+		 * this VC/DT and returns it (CAM_REQ_MGR_LINK_EVT_CID_INFO).
+		 */
+		uint32_t t, e;
+		bool published = false;
+
+		/*
+		 * Reject any line_to_trigger above the active mode's output
+		 * height. The CCI line counter cannot resolve a WAIT_SYNC target
+		 * past the sensor's real per-frame line count (on-device: hard
+		 * freeze at line 2163 in a 2160-height mode), and an unresolved
+		 * WAIT_SYNC parks the GPIO sequencer forever with no timeout
+		 * recovery. Catch it here, before the queue builder.
+		 */
+		for (t = 0; t < num_timers; t++) {
+			struct cci_gpio_timing_schema *val_schema =
+				&sync_info->cci_timer_info_flex[t].timer_info;
+			uint32_t sensor_res_idx =
+				s_ctrl->last_applied_req % MAX_PER_FRAME_ARRAY;
+			uint32_t active_height =
+				s_ctrl->sensor_res[sensor_res_idx].height;
+
+			for (e = 0; e < val_schema->event_count; e++) {
+				uint16_t line = val_schema->events[e].
+					external_event.cid_info.line_to_trigger;
+
+				if (active_height == 0)
+					continue;
+
+				if (line > active_height) {
+					CAM_ERR(CAM_SENSOR,
+						"SYNC_INFO: timer[%u] event[%u] line_to_trigger=%u exceeds active mode height=%u - would hang the CCI GPIO sequencer",
+						t, e, line, active_height);
+					return -EINVAL;
+				}
+			}
+		}
+
+		for (t = 0; t < num_timers && !published; t++) {
+			struct cci_gpio_timing_schema *schema =
+				&sync_info->cci_timer_info_flex[t].timer_info;
+
+			for (e = 0; e < schema->event_count; e++) {
+				struct cci_csid_sync_info *cid_info =
+					&schema->events[e].external_event.cid_info;
+
+				CAM_DBG(CAM_SENSOR,
+					"SYNC_INFO: ASYNC_CID evt_timer[%u] event[%u] vc:%d dt:%d line:%d",
+					t, e, cid_info->vc, cid_info->dt,
+					cid_info->line_to_trigger);
+
+				rc = cam_sensor_fsync_publish_vc_dt(s_ctrl,
+					cid_info->vc, cid_info->dt);
+				if (rc < 0)
+					return rc;
+
+				/* One VC/DT lookup per sync blob is sufficient */
+				published = true;
+				break;
+			}
+		}
+	}
+		break;
+	default:
+		CAM_ERR(CAM_SENSOR, "SYNC_INFO: invalid operationalMode=%d",
+			sync_info->operational_mode);
+		return -EINVAL;
+	}
+	
+	return 0;
+}
+
 int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 	struct cam_sensor_ctrl_t *s_ctrl)
 {
@@ -116,6 +209,9 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 
 		timer = &sync_info->cci_timer_info_flex[i];
 
+		/*This is very specific to cid mode only.
+		 * add manual trigger as well. dont change this log
+		 */
 		if (timer->trigger_cntrl_info.tpoint_info.tp.tpoint_perframe_info >= CCI_TIMER_PERFRAME_MAX) {
 			CAM_ERR(CAM_SENSOR,
 				"SYNC_INFO: timer[%u] invalid tpoint_perframe_info=%u (max=%d)",
@@ -167,172 +263,62 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 			 timer->trigger_cntrl_info.repeat_freq_info.number_of_frames);
 	}
 
-	/* Step 5: Mode-specific cross-field validation and cmd_buf conversion */
-	switch (sync_info->operational_mode) {
-	case CCI_TIMER_MODE_SYNC_WITH_SINGLE_QUEUE:
-		if (num_timers > 3) {
+
+	if (sync_info->operational_mode == CCI_TIMER_MODE_SYNC_WITH_SINGLE_QUEUE)
+		cam_sensor_fsync_configure_blob(s_ctrl, num_timers);
+
+	if (s_ctrl->io_master_info.master_type == CCI_MASTER) {
+		uint32_t idx = s_ctrl->last_updated_req % MAX_PER_FRAME_ARRAY;
+		struct cam_sensor_fsync_slot *slot;
+
+		if (!s_ctrl->per_frame_fsync) {
 			CAM_ERR(CAM_SENSOR,
-				"SYNC_INFO: CCI_TIMER_MODE_SYNC_WITH_SINGLE_QUEUE "
-				"max 3 timers, got %u", num_timers);
-			return -EINVAL;
+				"SYNC_INFO: per_frame_fsync not allocated");
+			return -ENOMEM;
 		}
 
-		if (s_ctrl->io_master_info.master_type == CCI_MASTER) {
-			uint32_t idx = s_ctrl->last_updated_req % MAX_PER_FRAME_ARRAY;
-			struct cam_sensor_fsync_slot *slot;
-
-			if (!s_ctrl->per_frame_fsync) {
-				CAM_ERR(CAM_SENSOR,
-					"SYNC_INFO: per_frame_fsync not allocated");
-				return -ENOMEM;
-			}
-
-			slot = &s_ctrl->per_frame_fsync[idx];
-
-			/*
-			 * D1 (deferred): only timer[0] is converted here.
-			 * Multi-timer support (timers 1 and 2) will be added
-			 * as part of the fsync object redesign.
-			 */
-			rc = cam_cci_timing_schema_to_cmd_buf(
-				&sync_info->cci_timer_info_flex[0].timer_info,
-				&slot->cmd_buf[0],
-				sync_info->operational_mode,
-				s_ctrl->csid_cid, s_ctrl->csid_cid_valid);
-			if (rc < 0) {
-				CAM_ERR(CAM_SENSOR,
-					"Failed to convert timing schema: %d", rc);
-				return rc;
-			}
-
-			slot->num_queues = 1;
-			slot->request_id = s_ctrl->last_updated_req;
-			slot->operational_mode = sync_info->operational_mode;
-			slot->sync_info = *sync_info;
-			slot->is_valid = true;
-
-			CAM_DBG(CAM_SENSOR,
-				"SYNC_INFO: converted to cmd_buf[0] (%u cmds), "
-				"stored in per_frame_fsync[%u] req_id=%lld",
-				slot->cmd_buf[0].cmd_count, idx,
-				s_ctrl->last_updated_req);
-		} else {
-			CAM_DBG(CAM_SENSOR,
-				"SYNC_INFO: SENSOR [%s] is not on CCI master, "
-				"do not trigger SYNC CFG!", s_ctrl->sensor_name);
-		}
-		break;
-
-	case CCI_TIMER_MODE_SYNC_INDEPENDENT:
-	case CCI_TIMER_MODE_SYNC_WITH_MULTI_QUEUE:
-	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_GPIO_INPUT:
-	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_I2C_QUEUE_INPUT:
-		CAM_ERR(CAM_SENSOR, "SYNC_INFO: unsupported operationalMode %d",
-			sync_info->operational_mode);
-		return -EOPNOTSUPP;
-	case CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT: {
-		/*
-		 * CSID driven sync: publish the VC/DT the sensor wants CID based
-		 * fsync on to CRM. The ISP/CSID looks up the CID it programmed for
-		 * this VC/DT and returns it (CAM_REQ_MGR_LINK_EVT_CID_INFO).
-		 */
-		uint32_t t, e;
-		bool published = false;
+		slot = &s_ctrl->per_frame_fsync[idx];
 
 		/*
-		 * Reject any line_to_trigger above the active mode's output
-		 * height. The CCI line counter cannot resolve a WAIT_SYNC target
-		 * past the sensor's real per-frame line count (on-device: hard
-		 * freeze at line 2163 in a 2160-height mode), and an unresolved
-		 * WAIT_SYNC parks the GPIO sequencer forever with no timeout
-		 * recovery. Catch it here, before the queue builder.
-		 */
-		for (t = 0; t < num_timers; t++) {
-			struct cci_gpio_timing_schema *val_schema =
-				&sync_info->cci_timer_info_flex[t].timer_info;
-			uint32_t sensor_res_idx =
-				s_ctrl->last_applied_req % MAX_PER_FRAME_ARRAY;
-			uint32_t active_height =
-				s_ctrl->sensor_res[sensor_res_idx].height;
-
-			for (e = 0; e < val_schema->event_count; e++) {
-				uint16_t line = val_schema->events[e].
-					external_event.cid_info.line_to_trigger;
-
-				if (active_height == 0)
-					continue;
-
-				if (line > active_height) {
-					CAM_ERR(CAM_SENSOR,
-						"SYNC_INFO: timer[%u] event[%u] line_to_trigger=%u exceeds active mode height=%u - would hang the CCI GPIO sequencer",
-						t, e, line, active_height);
-					return -EINVAL;
-				}
-			}
+			* D1 (deferred): only timer[0] is converted here.
+			* Multi-timer support (timers 1 and 2) will be added
+			* as part of the fsync object redesign.
+			*/
+		rc = cam_cci_timing_schema_to_cmd_buf(
+			&sync_info->cci_timer_info_flex[0].timer_info,
+			&slot->cmd_buf[0],
+			sync_info->operational_mode,
+			s_ctrl->csid_cid, s_ctrl->csid_cid_valid);
+		if (rc < 0) {
+			CAM_ERR(CAM_SENSOR,
+				"Failed to convert timing schema: %d", rc);
+			return rc;
 		}
 
-		for (t = 0; t < num_timers && !published; t++) {
-			struct cci_gpio_timing_schema *schema =
-				&sync_info->cci_timer_info_flex[t].timer_info;
+		/*
+		* Defer the cmd_buf build to apply time: the CRM-resolved
+		* CID (CAM_REQ_MGR_LINK_EVT_CID_INFO) is usually not back
+		* yet when the blob first decodes, and building without it
+		* would emit a software WAIT instead of the line anchor.
+		* Retain the decoded blob so apply can build from it.
+		*/
+		slot->cmd_buf[0].cmd_buf_ready = false;
+		slot->cmd_buf[0].cmd_count = 0;
+		slot->num_queues = 1;
+		slot->request_id = s_ctrl->last_updated_req;
+		slot->operational_mode = sync_info->operational_mode;
+		slot->sync_info = *sync_info;
+		slot->is_valid = true;
 
-			for (e = 0; e < schema->event_count; e++) {
-				struct cci_csid_sync_info *cid_info =
-					&schema->events[e].external_event.cid_info;
-
-				CAM_DBG(CAM_SENSOR,
-					"SYNC_INFO: ASYNC_CID timer[%u] event[%u] vc:%d dt:%d line:%d",
-					t, e, cid_info->vc, cid_info->dt,
-					cid_info->line_to_trigger);
-
-				rc = cam_sensor_fsync_publish_vc_dt(s_ctrl,
-					cid_info->vc, cid_info->dt);
-				if (rc < 0)
-					return rc;
-
-				/* One VC/DT lookup per sync blob is sufficient */
-				published = true;
-				break;
-			}
-		}
-
-		if (s_ctrl->io_master_info.master_type == CCI_MASTER) {
-			uint32_t idx = s_ctrl->last_updated_req % MAX_PER_FRAME_ARRAY;
-			struct cam_sensor_fsync_slot *slot;
-
-			if (!s_ctrl->per_frame_fsync) {
-				CAM_ERR(CAM_SENSOR,
-					"SYNC_INFO: per_frame_fsync not allocated");
-				return -ENOMEM;
-			}
-
-			slot = &s_ctrl->per_frame_fsync[idx];
-
-			/*
-			 * Defer the cmd_buf build to apply time: the CRM-resolved
-			 * CID (CAM_REQ_MGR_LINK_EVT_CID_INFO) is usually not back
-			 * yet when the blob first decodes, and building without it
-			 * would emit a software WAIT instead of the line anchor.
-			 * Retain the decoded blob so apply can build from it.
-			 */
-			slot->cmd_buf[0].cmd_buf_ready = false;
-			slot->cmd_buf[0].cmd_count = 0;
-
-			slot->num_queues = 1;
-			slot->request_id = s_ctrl->last_updated_req;
-			slot->operational_mode = sync_info->operational_mode;
-			slot->sync_info = *sync_info;
-			slot->is_valid = true;
-
-			CAM_DBG(CAM_SENSOR,
-				"ASYNC_CID: defer cmd_buf build until apply for per_frame[%u]",
-				idx);
-		}
-	}
-		break;
-	default:
-		CAM_ERR(CAM_SENSOR, "SYNC_INFO: invalid operationalMode=%d",
-			sync_info->operational_mode);
-		return -EINVAL;
+		CAM_DBG(CAM_SENSOR,
+			"SYNC_INFO: converted to cmd_buf[0] (%u cmds), "
+			"stored in per_frame_fsync[%u] req_id=%lld",
+			slot->cmd_buf[0].cmd_count, idx,
+			s_ctrl->last_updated_req);
+	} else {
+		CAM_DBG(CAM_SENSOR,
+			"SYNC_INFO: SENSOR [%s] is not on CCI master, "
+			"do not trigger SYNC CFG!", s_ctrl->sensor_name);
 	}
 
 	s_ctrl->fsync_blob_ready = true;
@@ -347,13 +333,15 @@ int cam_sensor_fsync_handle_blob(uint8_t *blob_data, uint32_t blob_size,
 	s_ctrl->sync_cfg = *sync_info;
 	s_ctrl->has_sync_cfg = true;
 
-	CAM_DBG(CAM_SENSOR,
+	CAM_INFO(CAM_SENSOR,
 		 "SYNC_INFO: decode OK - mode=%d num_timers=%u req_id=%lld "
-		 "cached into per_frame_fsync[%u]",
+		 "cached into per_frame_fsync[%u]"
+		 "has_sync_cfg :%d",
 		 sync_info->operational_mode,
 		 num_timers,
 		 s_ctrl->last_updated_req,
-		 (uint32_t)(s_ctrl->last_updated_req % MAX_PER_FRAME_ARRAY));
+		 (uint32_t)(s_ctrl->last_updated_req % MAX_PER_FRAME_ARRAY),
+		s_ctrl->has_sync_cfg);
 
 	return 0;
 }
@@ -380,6 +368,11 @@ int cam_sensor_fsync_apply(struct cam_sensor_ctrl_t *s_ctrl, int64_t req_id)
 	}
 
 	slot = &s_ctrl->per_frame_fsync[idx];
+
+	if (!slot->is_valid && !s_ctrl->has_sync_cfg) {
+		CAM_INFO(CAM_SENSOR, "frame sync is not available");
+		return rc;
+	}
 
 	/*
 	 * Per-frame line resolution. The CRM arms req_id at EOF of frame

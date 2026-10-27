@@ -443,4 +443,5 @@ int cam_cci_timing_schema_to_cmd_buf(struct cci_gpio_timing_schema *schema,
 	struct cam_cci_gpio_cmd_buf *cmd_buf,
 	uint32_t operational_mode, uint16_t csid_cid, bool cid_valid);
 
+int cam_cci_poll_gpio_queue_empty(void __iomem *base, int queue);
 #endif /* _CAM_CCI_DEV_H_ */

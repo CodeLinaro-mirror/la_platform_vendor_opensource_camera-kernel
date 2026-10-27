@@ -36,6 +36,7 @@ struct cam_sensor_fsync_slot {
 	struct cci_sync_info        sync_info;
 };
 
+int cam_sensor_fsync_configure_blob(struct cam_sensor_ctrl_t *s_ctrl, uint32_t num_timers);
 /**
  * cam_sensor_fsync_handle_blob - Handle CAM_SENSOR_GENERIC_BLOB_SYNC_INFO blob
  * @blob_data: Raw pointer to blob payload

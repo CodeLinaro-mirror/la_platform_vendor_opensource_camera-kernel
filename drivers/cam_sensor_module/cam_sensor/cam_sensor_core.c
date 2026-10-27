@@ -114,6 +114,7 @@ static int cam_sensor_update_req_mgr(
 		  s_ctrl->per_frame_fsync[offset].request_id ==
 			  (int64_t)csl_packet->header.request_id) ||
 		 s_ctrl->has_sync_cfg)) {
+		CAM_INFO(CAM_SENSOR, "ADDING REQ:%d WITH EOF EXTRA APPLY", csl_packet->header.request_id);
 		add_req.eof_extra_apply = true;
 	}
 
@@ -1902,6 +1903,19 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 			goto release_mutex;
 		}
 
+		if (s_ctrl->has_sync_cfg == true) {
+			if (s_ctrl->sync_cfg.operational_mode == CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT) {
+				CAM_INFO(CAM_SENSOR, "CALLING FSYNC CONFIGURE");
+				cam_sensor_fsync_configure_blob(s_ctrl, 1);
+			}
+
+			rc = cam_sensor_fsync_apply(s_ctrl, 0);
+			if (rc < 0)
+				CAM_ERR(CAM_SENSOR,
+					"fsync EOF re-arm failed for req %lld rc=%d",
+					0, rc);
+			rc = 0;
+		}
 		if (s_ctrl->i2c_data.streamon_settings.is_settings_valid &&
 			(s_ctrl->i2c_data.streamon_settings.request_id == 0)) {
 			rc = cam_sensor_apply_settings(s_ctrl, 0,
@@ -2560,6 +2574,8 @@ static int32_t cam_sensor_apply_fsync_eof(struct cam_sensor_ctrl_t *s_ctrl,
 	int32_t rc;
 	int64_t next_req_id = req_id + 1;
 
+	CAM_ERR(CAM_SENSOR, "Enter req_id%llu", req_id);
+	
 	if (s_ctrl->io_master_info.master_type != CCI_MASTER)
 		return 0;
 
@@ -2577,6 +2593,8 @@ static int32_t cam_sensor_apply_fsync_eof(struct cam_sensor_ctrl_t *s_ctrl,
 			"fsync EOF re-arm failed for req %lld rc=%d",
 			next_req_id, rc);
 
+	CAM_ERR(CAM_SENSOR, "Exit");
+	
 	return rc;
 }
 
@@ -3071,6 +3089,8 @@ int cam_sensor_external_trigger(struct cam_req_mgr_extern_trigger *external_trig
 		s_ctrl->sensor_name, s_ctrl->soc_info.index,
 		s_ctrl->last_applied_req, external_trigger->req_id);
 
+	// This is wrong.. for TFH usecase
+	// Fix it
 	/*
 	 * The CCI GPIO fsync queue is no longer armed here. This callback runs
 	 * on the SOF apply path, i.e. right before the very SOF whose WAIT_SYNC
