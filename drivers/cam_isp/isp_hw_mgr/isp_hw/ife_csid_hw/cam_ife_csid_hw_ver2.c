@@ -1821,10 +1821,11 @@ static int cam_ife_csid_ver2_get_token_for_res(
 {
 	int i;
 
-	if (!token)
+	if ((!token) || (!csid_hw))
 		return -EINVAL;
 
 	*token = NULL;
+
 	for (i = 0; i < CAM_IFE_PIX_PATH_RES_MAX; i++) {
 		if (csid_hw->token_data[i].res_id == res_id) {
 			*token = csid_hw->token_data[i].token;
@@ -1946,8 +1947,9 @@ static int cam_ife_csid_ver2_handle_event_err(
 	evt.is_secondary_evt = is_secondary;
 	err_evt_info.err_type = err_type;
 	evt.event_data = (void *)&err_evt_info;
-	if (cam_ife_csid_ver2_get_token_for_res(csid_hw, res->res_id, &token)) {
-		goto end;
+	if (res) {
+		if (cam_ife_csid_ver2_get_token_for_res(csid_hw, res->res_id, &token))
+			goto end;
 	}
 
 	if (!is_secondary) {
@@ -1976,7 +1978,11 @@ static int cam_ife_csid_ver2_handle_event_err(
 
 	cam_ife_csid_ver2_read_debug_err_vectors(csid_hw);
 
-	csid_hw->event_cb(token, CAM_ISP_HW_EVENT_ERROR, (void *)&evt);
+	if (token)
+		csid_hw->event_cb(token, CAM_ISP_HW_EVENT_ERROR, (void *)&evt);
+	else
+		CAM_WARN(CAM_ISP, "CSID[%u] no ctx token, error 0x%x not notified",
+			csid_hw->hw_intf->hw_idx, err_type);
 end:
 	return 0;
 }
