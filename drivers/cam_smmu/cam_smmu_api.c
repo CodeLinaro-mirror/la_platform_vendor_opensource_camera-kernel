@@ -2123,6 +2123,7 @@ static int cam_smmu_map_buffer_validate(struct dma_buf *buf,
 	struct timespec64 ts1, ts2;
 	long microsec = 0;
 	int prot = 0;
+	bool disable_delayed_unmap = dis_delayed_unmap;
 
 	if (IS_ERR_OR_NULL(buf)) {
 		rc = PTR_ERR(buf);
@@ -2195,7 +2196,16 @@ static int cam_smmu_map_buffer_validate(struct dma_buf *buf,
 		}
 		iommu_cb_set.cb_info[idx].shared_mapping_size += *len_ptr;
 	} else if (region_id == CAM_SMMU_REGION_IO) {
-		if (!dis_delayed_unmap)
+		/*
+		 * ICP path can hit stale IO page-table entries with delayed unmap
+		 * under rapid map/unmap cycles. Use immediate unmap for ICP only.
+		 */
+		if (iommu_cb_set.cb_info[idx].name[0] &&
+			!strcmp(iommu_cb_set.cb_info[idx].name[0], "icp")) {
+			disable_delayed_unmap = true;
+		}
+
+		if (!disable_delayed_unmap)
 			attach->dma_map_attrs |= DMA_ATTR_DELAYED_UNMAP;
 
 		table = cam_compat_dmabuf_map_attach(attach, dma_dir);
