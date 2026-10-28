@@ -893,7 +893,8 @@ end:
 }
 
 static int cam_tfe_csid_enable_csi2(
-	struct cam_tfe_csid_hw          *csid_hw)
+	struct cam_tfe_csid_hw          *csid_hw,
+	bool                             init_ppi)
 {
 	const struct cam_tfe_csid_reg_offset       *csid_reg;
 	struct cam_hw_soc_info                     *soc_info;
@@ -970,7 +971,7 @@ static int cam_tfe_csid_enable_csi2(
 	 */
 	ppi_index = csid_hw->csi2_rx_cfg.phy_sel - csid_reg->csi2_reg->phy_sel_base;
 
-	if (csid_hw->ppi_hw_intf[ppi_index] && csid_hw->ppi_enable) {
+	if (init_ppi && csid_hw->ppi_hw_intf[ppi_index] && csid_hw->ppi_enable) {
 		ppi_lane_cfg.lane_type = csid_hw->csi2_rx_cfg.lane_type;
 		ppi_lane_cfg.lane_num  = csid_hw->csi2_rx_cfg.lane_num;
 		ppi_lane_cfg.lane_cfg  = csid_hw->csi2_rx_cfg.lane_cfg;
@@ -1105,9 +1106,10 @@ static int cam_tfe_csid_enable_hw(struct cam_tfe_csid_hw  *csid_hw)
 		csid_hw->hw_intf->hw_idx, val);
 
 	/* enable the csi2 rx */
-	rc = cam_tfe_csid_enable_csi2(csid_hw);
+	rc = cam_tfe_csid_enable_csi2(csid_hw, true);
 	if (rc)
 		goto disable_soc;
+	csid_hw->tpg_rx_off = false;
 
 	spin_lock_irqsave(&csid_hw->spin_lock, flags);
 	csid_hw->fatal_err_detected = false;
@@ -2358,6 +2360,31 @@ end:
 	return rc;
 }
 
+static int cam_tfe_csid_tpg_rx_off(struct cam_tfe_csid_hw *csid_hw)
+{
+	struct cam_hw_soc_info                 *soc_info;
+	const struct cam_tfe_csid_reg_offset   *csid_reg;
+
+	if (csid_hw->in_res_id != CAM_ISP_TFE_IN_RES_TPG ||
+		csid_hw->hw_info->hw_state != CAM_HW_STATE_POWER_UP ||
+		csid_hw->tpg_rx_off)
+		return 0;
+
+	soc_info = &csid_hw->hw_info->soc_info;
+	csid_reg = csid_hw->csid_info->csid_reg;
+
+	/* mask RX irqs first, then disable the receiver */
+	cam_io_w_mb(0, soc_info->reg_map[0].mem_base +
+		csid_reg->csi2_reg->csid_csi2_rx_irq_mask_addr);
+	cam_io_w_mb(0, soc_info->reg_map[0].mem_base +
+		csid_reg->csi2_reg->csid_csi2_rx_cfg0_addr);
+	cam_io_w_mb(0, soc_info->reg_map[0].mem_base +
+		csid_reg->csi2_reg->csid_csi2_rx_cfg1_addr);
+	csid_hw->tpg_rx_off = true;
+
+	return 0;
+}
+
 static int cam_tfe_csid_start(void *hw_priv, void *start_args,
 			uint32_t arg_size)
 {
@@ -2396,6 +2423,19 @@ static int cam_tfe_csid_start(void *hw_priv, void *start_args,
 
 	switch (res->res_type) {
 	case CAM_ISP_RESOURCE_PIX_PATH:
+		if (csid_hw->tpg_rx_off) {
+			/* RX was turned off at TPG stop; drop stale status, re-arm it */
+			cam_io_w_mb(csid_reg->csi2_reg->csi2_irq_mask_all,
+				csid_hw->hw_info->soc_info.reg_map[0].mem_base +
+				csid_reg->csi2_reg->csid_csi2_rx_irq_clear_addr);
+			cam_io_w_mb(1,
+				csid_hw->hw_info->soc_info.reg_map[0].mem_base +
+				csid_reg->cmn_reg->csid_irq_cmd_addr);
+			rc = cam_tfe_csid_enable_csi2(csid_hw, false);
+			if (rc)
+				break;
+			csid_hw->tpg_rx_off = false;
+		}
 		if (res->res_id == CAM_TFE_CSID_PATH_RES_IPP)
 			rc = cam_tfe_csid_enable_pxl_path(csid_hw, res);
 		else
@@ -2917,7 +2957,8 @@ static int cam_tfe_csid_process_cmd(void *hw_priv,
 	struct cam_tfe_csid_hw               *csid_hw;
 	struct cam_hw_info                   *csid_hw_info;
 
-	if (!hw_priv || !cmd_args) {
+	if (!hw_priv ||
+		(!cmd_args && cmd_type != CAM_ISP_HW_CMD_CSID_TPG_RX_OFF)) {
 		CAM_ERR(CAM_ISP, "CSID: Invalid arguments");
 		return -EINVAL;
 	}
@@ -2958,6 +2999,9 @@ static int cam_tfe_csid_process_cmd(void *hw_priv,
 		break;
 	case CAM_ISP_HW_CMD_DYNAMIC_CLOCK_UPDATE:
 		rc = cam_tfe_csid_set_csid_clock_dynamically(csid_hw, cmd_args);
+		break;
+	case CAM_ISP_HW_CMD_CSID_TPG_RX_OFF:
+		rc = cam_tfe_csid_tpg_rx_off(csid_hw);
 		break;
 	default:
 		CAM_ERR(CAM_ISP, "CSID:%d unsupported cmd:%d",
