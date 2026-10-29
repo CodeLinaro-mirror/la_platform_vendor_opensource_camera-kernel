@@ -16,12 +16,22 @@ shikra_configs = [
     "CONFIG_SPECTRA_SECURE=y",
 ]
 
+# Shikra tiny (low RAM) specific configs: CSF is not supported on this variant
+shikra_tiny_configs = [
+    "CONFIG_SPECTRA_ICP=n",
+    "CONFIG_SPECTRA_OPE=y",
+    "CONFIG_SPECTRA_TFE=y",
+    "CONFIG_ENABLE_US_API=y",
+    "CONFIG_SHIKRA=y",
+    "CONFIG_SPECTRA_SECURE=n",
+]
+
 project_configs = select({
     # Project-specific configs
     ":no_project": [],
     ":shikra": shikra_configs,
     ":sa2390": shikra_configs,
-    ":shikra_tiny": shikra_configs,
+    ":shikra_tiny": shikra_tiny_configs,
 })
 
 """
