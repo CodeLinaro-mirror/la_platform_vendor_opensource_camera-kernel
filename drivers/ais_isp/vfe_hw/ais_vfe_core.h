@@ -22,6 +22,8 @@
 #include "ais_vfe_top_ver2.h"
 #include "ais_ife_csid_core.h"
 
+#define DROP_REMAIN_HW_ADDR
+
 #define AIS_VFE_WORKQ_NUM_TASK             20
 #define AIS_VFE_MAX_BUF                    20
 #define AIS_VFE_MAX_SOF_INFO               8
@@ -142,6 +144,11 @@ struct ais_vfe_rdi_output {
 	struct list_head                 sof_info_q;
 	struct list_head                 free_sof_info_list;
 	struct ais_sof_info_t            last_sof_info;
+
+#ifdef DROP_REMAIN_HW_ADDR
+	uint8_t                          num_remain_hw_q;
+	uint64_t                         remain_iova_addr[AIS_VFE_MAX_BUF];
+#endif
 };
 
 struct ais_vfe_hw_core_info {

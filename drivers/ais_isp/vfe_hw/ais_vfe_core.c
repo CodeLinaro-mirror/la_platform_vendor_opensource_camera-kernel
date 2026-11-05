@@ -79,11 +79,68 @@
 
 #define ALIGNUP(value, alignment) \
        ((value + alignment - 1) / alignment * alignment)
-#define AIS_IFE_MAX_FIFO_CNT                        4
+#define AIS_IFE_MAX_FIFO_CNT                        2
 
 #define AIS_FLUSH_HW_Q_NONE                         0
 #define AIS_FLUSH_HW_Q_FLUSH                        1
 #define AIS_FLUSH_HW_Q_DONE                         2
+
+#ifdef DROP_REMAIN_HW_ADDR
+#define AIS_CLEAR_REAMIN_Q(rdi_path)                rdi_path->num_remain_hw_q = 0; \
+		memset(rdi_path->remain_iova_addr, 0, sizeof(rdi_path->remain_iova_addr));
+#else
+#define AIS_CLEAR_REAMIN_Q(rdi_path)
+#endif
+
+
+#ifdef DROP_REMAIN_HW_ADDR
+static void ais_vfe_save_hw_fifo_addr(struct ais_vfe_hw_core_info * core_info,
+		uint32_t path, struct ais_vfe_rdi_output *rdi_path)
+{
+	int i = 0;
+	int j = 0;
+	struct ais_vfe_buffer_t *vfe_buf = NULL;
+	uint8_t  num_remain_hw_q = 0;
+	uint64_t remain_iova_addr[AIS_VFE_MAX_BUF] = {0};
+
+	CAM_INFO(CAM_ISP, "I%d|%d: Remain(%d) HW(%d)", core_info->vfe_idx, path,
+						rdi_path->num_remain_hw_q, rdi_path->num_buffer_hw_q);
+
+	if (!rdi_path->num_buffer_hw_q && !rdi_path->num_remain_hw_q) {
+		AIS_CLEAR_REAMIN_Q(rdi_path);
+		return;
+	}
+
+	CAM_WARN(CAM_ISP, "---I%d|R%d: Save remain hw addr---",
+								core_info->vfe_idx, path);
+	for (i = 0; i < rdi_path->num_buffer_hw_q; i++) {
+
+		vfe_buf = list_first_entry(&rdi_path->buffer_hw_q,
+				struct ais_vfe_buffer_t, list);
+		list_del_init(&vfe_buf->list);
+		remain_iova_addr[i] = vfe_buf->iova_addr;
+		num_remain_hw_q ++;
+	}
+
+	for (j = 0, i = 0; j < AIS_IFE_MAX_FIFO_CNT; j++) {
+		if (rdi_path->remain_iova_addr[j]) {
+			CAM_INFO(CAM_ISP, "Remain addr[%d]: 0x%x",
+					j, AIS_36BIT_INTF_GET_IOVA_BASE(rdi_path->remain_iova_addr[j]));
+			continue;
+		}
+
+		if (remain_iova_addr[i]) {
+			rdi_path->remain_iova_addr[j] = remain_iova_addr[i];
+			rdi_path->num_remain_hw_q ++;
+			i ++;
+			CAM_INFO(CAM_ISP, "HW addr[%d]: 0x%x",
+					j, AIS_36BIT_INTF_GET_IOVA_BASE(rdi_path->remain_iova_addr[j]));
+			if (i >= num_remain_hw_q)
+				break;
+		}
+	}
+}
+#endif
 
 static void ais_clear_rdi_path(struct ais_vfe_rdi_output *rdi_path)
 {
@@ -282,6 +339,7 @@ _reset_skip:
 
 	for (i = 0; i < AIS_IFE_PATH_MAX; i++) {
 		ais_clear_rdi_path(&core_info->rdi_out[i]);
+		AIS_CLEAR_REAMIN_Q((&core_info->rdi_out[i]));
 		core_info->rdi_out[i].state = AIS_ISP_RESOURCE_STATE_AVAILABLE;
 	}
 
@@ -391,7 +449,7 @@ static int ais_vfe_config_rdi_wm(struct ais_vfe_rdi_output *rdi_path,
 			break;
 	}
 
-	CAM_DBG(CAM_ISP, "out_format = 0x%x, mode = 0x%x, pack_fmt = 0x%x, width = %d, height = %d, stride = %d, en_cfg= 0x%x",
+	CAM_INFO(CAM_ISP, "out_format = 0x%x, mode = 0x%x, pack_fmt = 0x%x, width = %d, height = %d, stride = %d, en_cfg= 0x%x",
 			rdi_cfg->out_cfg.format,
 			rdi_cfg->out_cfg.mode,
 			rdi_path->pack_fmt,
@@ -658,6 +716,7 @@ int ais_vfe_release(void *hw_priv, void *release_args, uint32_t arg_size)
 	}
 
 	rdi_path->state = AIS_ISP_RESOURCE_STATE_AVAILABLE;
+	CAM_INFO(CAM_ISP, "I%d|R%d do release", core_info->vfe_idx, deinit_cmd->path);
 
 EXIT:
 	mutex_unlock(&vfe_hw->hw_mutex);
@@ -780,6 +839,9 @@ int ais_vfe_stop(void *hw_priv, void *stop_args, uint32_t arg_size)
 	}
 
 	spin_lock(&rdi_path->buffer_lock);
+#ifdef DROP_REMAIN_HW_ADDR
+	ais_vfe_save_hw_fifo_addr(core_info, stop_cmd->path, rdi_path);
+#endif
 	ais_clear_rdi_path(rdi_path);
 	spin_unlock(&rdi_path->buffer_lock);
 
@@ -857,8 +919,14 @@ static void ais_vfe_q_bufs_to_hw_ver2(struct ais_vfe_hw_core_info *core_info,
 	bus_hw_info = core_info->vfe_hw_info->bus_hw_info;
 	client_regs = &bus_hw_info->bus_client_reg[path];
 
+#ifdef DROP_REMAIN_HW_ADDR
+	is_full = (((rdi_path->num_buffer_hw_q + rdi_path->num_remain_hw_q) >=
+				AIS_IFE_MAX_FIFO_CNT) ||
+				rdi_path->flush) ? true : false;
+#else
 	is_full = ((rdi_path->num_buffer_hw_q >= AIS_IFE_MAX_FIFO_CNT) ||
 				rdi_path->flush) ? true : false;
+#endif
 
 	while (!is_full) {
 
@@ -903,8 +971,14 @@ static void ais_vfe_q_bufs_to_hw_ver2(struct ais_vfe_hw_core_info *core_info,
 		list_add_tail(&vfe_buf->list, &rdi_path->buffer_hw_q);
 		++rdi_path->num_buffer_hw_q;
 
+#ifdef DROP_REMAIN_HW_ADDR
+		is_full = (((rdi_path->num_buffer_hw_q + rdi_path->num_remain_hw_q) >=
+					AIS_IFE_MAX_FIFO_CNT) ||
+					rdi_path->flush) ? true : false;
+#else
 		is_full = ((rdi_path->num_buffer_hw_q >= AIS_IFE_MAX_FIFO_CNT) ||
 					rdi_path->flush) ? true : false;
+#endif
 
 		trace_ais_isp_vfe_enq_buf_hw(core_info->vfe_idx, path,
 			vfe_buf->bufIdx, rdi_path->num_buffer_hw_q, is_full);
@@ -1074,6 +1148,10 @@ static int ais_vfe_cmd_enq_buf(struct ais_vfe_hw_core_info *core_info,
 		list_add_tail(&vfe_buf->list, &rdi_path->buffer_q);
 
 		if (rdi_path->state < AIS_ISP_RESOURCE_STATE_STREAMING) {
+			CAM_INFO(CAM_ISP, "I%d|R%d: max_hw_fifo = %d, init enq iova 0x%x",
+					core_info->vfe_idx, enq_buf->path,
+					AIS_IFE_MAX_FIFO_CNT,
+					AIS_36BIT_INTF_GET_IOVA_BASE(vfe_buf->iova_addr));
 			ais_vfe_q_bufs_to_hw_ver2(core_info, enq_buf->path);
 		}
 
@@ -1206,7 +1284,11 @@ static void ais_vfe_handle_sof_rdi(struct ais_vfe_hw_core_info *core_info,
 
 	p_rdi->frame_cnt++;
 
+#ifdef DROP_REMAIN_HW_ADDR
+	if (p_rdi->num_buffer_hw_q || p_rdi->num_remain_hw_q) {
+#else
 	if (p_rdi->num_buffer_hw_q) {
+#endif
 		struct ais_sof_info_t sof = {};
 		uint64_t ts_delta;
 		uint8_t miss_sof = 0;
@@ -1479,6 +1561,9 @@ static void ais_vfe_bus_handle_client_frame_done(
 	uint64_t                           cur_sof_hw_ts;
 	bool last_addr_match = false;
 	bool flush_sof_q = false;
+#ifdef DROP_REMAIN_HW_ADDR
+	bool init_drop = false;
+#endif
 
 	CAM_DBG(CAM_ISP, "I%d|R%d last_addr 0x%x",
 			core_info->vfe_idx, path, last_addr);
@@ -1495,7 +1580,33 @@ static void ais_vfe_bus_handle_client_frame_done(
 	core_info->event.msg.type = AIS_IFE_MSG_FRAME_DONE;
 	core_info->event.msg.path = path;
 
-	while (rdi_path->num_buffer_hw_q && !last_addr_match) {
+#ifdef DROP_REMAIN_HW_ADDR
+	spin_lock_bh(&rdi_path->buffer_lock);
+	if (rdi_path->num_remain_hw_q) {
+		int i = 0;
+		for (i = 0; i < AIS_VFE_MAX_BUF; i++) {
+			CAM_INFO(CAM_ISP, "I%d|R%d: num_remain_hw_q:%d, "
+					"last_addr:0x%x, remain_iova_addr[%d]:0x%x",
+					core_info->vfe_idx, path,
+					rdi_path->num_remain_hw_q, last_addr, i,
+					AIS_36BIT_INTF_GET_IOVA_BASE(rdi_path->remain_iova_addr[i]));
+			if (last_addr ==
+					AIS_36BIT_INTF_GET_IOVA_BASE(rdi_path->remain_iova_addr[i])) {
+				init_drop = true;
+				rdi_path->num_remain_hw_q --;
+				rdi_path->remain_iova_addr[i] = 0;
+				CAM_INFO(CAM_ISP, "I%d|R%d: init drop last addr: 0x%x",
+						core_info->vfe_idx, path, last_addr);
+				break;
+			}
+		}
+	}
+	spin_unlock_bh(&rdi_path->buffer_lock);
+
+	while ((rdi_path->num_buffer_hw_q && !last_addr_match && !init_drop)) {
+#else
+	while ((rdi_path->num_buffer_hw_q && !last_addr_match)) {
+#endif
 		struct ais_sof_info_t *p_sof_info = NULL;
 		bool is_sof_match = false;
 		uint32_t bufIdx = 0;
@@ -1516,8 +1627,9 @@ static void ais_vfe_bus_handle_client_frame_done(
 		if (last_addr == AIS_36BIT_INTF_GET_IOVA_BASE(vfe_buf->iova_addr))
 			last_addr_match = true;
 		else
-			CAM_WARN(CAM_ISP, "IFE%d RDI%d buf %d did not match addr",
-				core_info->vfe_idx, path, vfe_buf->bufIdx);
+			CAM_WARN(CAM_ISP, "IFE%d RDI%d buf %d did not match addr 0x%x, iova_addr: 0x%x",
+				core_info->vfe_idx, path, vfe_buf->bufIdx, last_addr,
+					AIS_36BIT_INTF_GET_IOVA_BASE(vfe_buf->iova_addr));
 
 		CAM_DBG(CAM_ISP, "I%d|R%d BUF DQ %d (0x%x) FIFO:%d|0x%x",
 			core_info->vfe_idx, path,
@@ -1601,8 +1713,13 @@ static void ais_vfe_bus_handle_client_frame_done(
 	}
 
 	spin_lock_bh(&rdi_path->buffer_lock);
+#ifdef DROP_REMAIN_HW_ADDR
+	flush_sof_q = ((rdi_path->num_buffer_hw_q == 0) &&
+			(!rdi_path->flush) && (!init_drop)) ? true : false;
+#else
 	flush_sof_q = ((rdi_path->num_buffer_hw_q == 0) &&
 			(!rdi_path->flush)) ? true : false;
+#endif
 	spin_unlock_bh(&rdi_path->buffer_lock);
 
 	/* Flush SOF info Q if HW Buffer Q is empty */
