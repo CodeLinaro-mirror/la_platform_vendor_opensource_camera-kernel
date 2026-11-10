@@ -14,8 +14,13 @@ LOCAL_PATH := $(call my-dir)
 DLKM_DIR := $(TOP)/device/qcom/common/dlkm
 
 LOCAL_MODULE_DDK_BUILD := true
-ifneq ($(TARGET_BOARD_PLATFORM),)
-LOCAL_MODULE_DDK_EXTRA_ARGS := "--//vendor/qcom/opensource/camera-kernel:project_name=$(TARGET_BOARD_PLATFORM)"
+# TARGET_KERNEL_DDK_TARGET (when set, e.g. shikra_tiny) identifies the DDK
+# project config to select; it can differ from TARGET_BOARD_PLATFORM (shikra)
+# for low-RAM target variants that share a SoC but need a distinct
+# project_name select() branch in project_defconfig.bzl.
+CAMERA_DDK_PROJECT_NAME := $(if $(TARGET_KERNEL_DDK_TARGET),$(TARGET_KERNEL_DDK_TARGET),$(TARGET_BOARD_PLATFORM))
+ifneq ($(CAMERA_DDK_PROJECT_NAME),)
+LOCAL_MODULE_DDK_EXTRA_ARGS := "--//vendor/qcom/opensource/camera-kernel:project_name=$(CAMERA_DDK_PROJECT_NAME)"
 endif
 
 
