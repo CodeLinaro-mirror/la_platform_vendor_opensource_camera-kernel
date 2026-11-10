@@ -3774,6 +3774,18 @@ static int cam_ife_csid_ver1_process_cmd(void *hw_priv,
 	case CAM_IFE_CSID_SOF_IRQ_DEBUG:
 		rc = cam_ife_csid_ver1_sof_irq_debug(csid_hw, cmd_args);
 		break;
+	case CAM_IFE_CSID_CMD_GET_CID_FOR_VC_DT: {
+		struct cam_csid_get_cid_for_vc_dt *cid_args =
+			(struct cam_csid_get_cid_for_vc_dt *)cmd_args;
+
+		rc = cam_ife_csid_get_cid_for_vc_dt(csid_hw->cid_data,
+			cid_args->vc, cid_args->dt, &cid_args->cid);
+		cid_args->cid_valid = (rc == 0);
+		/* Not finding a CID on this HW is not a hard error */
+		if (rc == -ENODEV)
+			rc = 0;
+		break;
+	}
 	case CAM_ISP_HW_CMD_CSID_CLOCK_UPDATE:
 		rc = cam_ife_csid_ver1_set_csid_clock(csid_hw, cmd_args);
 		break;

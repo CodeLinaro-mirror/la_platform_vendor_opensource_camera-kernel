@@ -51,7 +51,16 @@ struct v4l2_subdev *cam_cci_get_subdev(int cci_dev_index)
 
 
 /* Helper: GPIO command type -> human-readable string */
-#define CCI_POLL_TIMEOUT_US  50000
+/*
+ * 300ms total timeout. The GPIO queue's WAIT_SYNC steps block on the CCI
+ * line counter reaching a real per-frame line target, not a fixed delay -
+ * worst case that's up to ~2 full frame periods (one for WAIT_SYNC(SOF) to
+ * land depending on request phase, one more to reach a late target line)
+ * before the queue can drain. At the sensor's slowest supported mode
+ * (15fps, ~66.7ms/frame) two frame periods alone is ~133ms; 300ms leaves
+ * margin without unreasonably delaying error reporting on a genuine stall.
+ */
+#define CCI_POLL_TIMEOUT_US  300000
 #define CCI_POLL_INTERVAL_US 5
 
 static int __cci_find_free_gpio_queue(struct cci_device *cci_dev, int *queue)
@@ -109,7 +118,8 @@ static int __cci_configure_cpas(struct cci_device *cci_dev,
 	 */
 
 	switch (cpas_hw_version) {
-	case CAM_CPAS_TITAN_980_V100: {
+	case CAM_CPAS_TITAN_980_V100:
+	case CAM_CPAS_TITAN_970_V110: {
 		switch (cci_index) {
 		case 0:
 			CAM_DBG(CAM_CCI,
@@ -158,24 +168,44 @@ static int __cci_configure_cpas(struct cci_device *cci_dev,
 		return rc;
 	}
 
-	CAM_INFO(CAM_CCI, "POST WRITE CPAS VALUE: 0x%x", val);
+	CAM_DBG(CAM_CCI, "POST WRITE CPAS VALUE: 0x%x", val);
 	return rc;
 }
 
-static int cam_cci_poll_gpio_queue_empty(void __iomem *base, int queue)
+int cam_cci_poll_gpio_queue_empty(void __iomem *base, int queue)
 {
 	uint32_t wordcount;
 	int32_t timeout = CCI_POLL_TIMEOUT_US;
+	bool logged_half = false, logged_quarter = false;
 
 	while (timeout > 0) {
 		wordcount = cam_io_r_mb(base +
 			(CCI_GPIO_WORD_COUNT_ADDR + (0x100 * queue)));
-		CAM_DBG(CAM_CCI, "GPIO queue word count: %u", wordcount);
+		CAM_INFO(CAM_CCI, "GPIO queue word count: %u", wordcount);
 
 		if (wordcount == 0) {
-			CAM_DBG(CAM_CCI, "GPIO Q[%d]! Time passed: %d us",
+			CAM_INFO(CAM_CCI, "GPIO Q[%d]! Time passed: %d us",
 				queue, (CCI_POLL_TIMEOUT_US - timeout));
 			return 0;
+		}
+
+		/*
+		 * Unconditional (not CAM_DBG-gated) mid-poll progress snapshots -
+		 * only two, so no flood risk - to distinguish a queue that is
+		 * slowly draining from one that is frozen for the entire wait.
+		 */
+		if (!logged_quarter && timeout <= (3 * CCI_POLL_TIMEOUT_US) / 4) {
+			CAM_ERR(CAM_CCI,
+				"GPIO Q[%d] progress@25%%-elapsed: wordcount=%u CUR_CMD=0x%x",
+				queue, wordcount,
+				cam_io_r_mb(base + (CCI_GPIO_CUR_CMD_ADDR + (0x100 * queue))));
+			logged_quarter = true;
+		} else if (!logged_half && timeout <= CCI_POLL_TIMEOUT_US / 2) {
+			CAM_ERR(CAM_CCI,
+				"GPIO Q[%d] progress@50%%-elapsed: wordcount=%u CUR_CMD=0x%x",
+				queue, wordcount,
+				cam_io_r_mb(base + (CCI_GPIO_CUR_CMD_ADDR + (0x100 * queue))));
+			logged_half = true;
 		}
 
 		usleep_range(CCI_POLL_INTERVAL_US, CCI_POLL_INTERVAL_US + 10);
@@ -184,8 +214,60 @@ static int cam_cci_poll_gpio_queue_empty(void __iomem *base, int queue)
 
 	CAM_ERR(CAM_CCI, "Timeout polling GPIO Q[%d]! Remaining words: %d",
 		queue, wordcount);
+	CAM_ERR(CAM_CCI, "GPIO Q[%d] CUR_CMD (stalled opcode word): 0x%x",
+		queue, cam_io_r_mb(base + (CCI_GPIO_CUR_CMD_ADDR + (0x100 * queue))));
 
 	return -ETIMEDOUT;
+}
+
+/* Select which CSID's line counter feeds a sync timer's WAIT_SYNC comparator.
+ * Distinct from __cci_configure_cpas() above (that only enables GPIO output
+ * routing) and from the CCI_SET_CID_SYNC_TIMER_ADDR write below (that binds
+ * the CID value, not the line-counter source). Without this, WAIT_SYNC has
+ * no line counter wired in and blocks forever.
+ *
+ * HW-EMPIRICAL: the imx766 bring-up unit reports CSID:2 at stream-on, so
+ * CSID_2 (0x4) is the correct selector there. Selecting field value 2
+ * (= IFE_LITE_0) instead froze the queue: the sync timer pointed at an
+ * IFE-lite block that is not the sensor's counter, so WAIT_SYNC never
+ * resolved and the queue stalled. Do not substitute IFE_LITE here.
+ */
+static int __cci_select_sync_timer_csid(struct cci_device *cci_dev,
+	uint32_t sync_timer_index, uint32_t csid_sel)
+{
+	uint32_t cpas_handle = cci_dev->cpas_handle;
+	uint32_t mux_reg_addr;
+	uint32_t mux_config = 0;
+	int rc;
+
+	mux_reg_addr = (cci_dev->soc_info.index == 0) ?
+		CPAS_TOP_CCI_0_MUX_EN_ADDR : CPAS_TOP_CCI_1_MUX_EN_ADDR;
+
+	rc = cam_cpas_reg_read(cpas_handle, CAM_CPAS_REGBASE_CPASTOP,
+		mux_reg_addr, true, &mux_config);
+	if (rc) {
+		CAM_ERR(CAM_CCI, "Failed to read sync timer mux, rc=%d", rc);
+		return rc;
+	}
+
+	CAM_DBG(CAM_CCI, "SYNC_TIMER_MUX VALUE BEFORE WRITE: 0x%x", mux_config);
+
+	mux_config |= CPAS_SYNC_TIMER_MUX_SEL(sync_timer_index, csid_sel);
+
+	rc = cam_cpas_reg_write(cpas_handle, CAM_CPAS_REGBASE_CPASTOP,
+		mux_reg_addr, true, mux_config);
+	if (rc) {
+		CAM_ERR(CAM_CCI, "Failed to write sync timer mux, rc=%d", rc);
+		return rc;
+	}
+
+	cam_cpas_reg_read(cpas_handle, CAM_CPAS_REGBASE_CPASTOP,
+		mux_reg_addr, true, &mux_config);
+	CAM_DBG(CAM_CCI,
+		"SYNC_TIMER_MUX_SEL: sync_timer=%u csid_sel=%u READBACK: 0x%x",
+		sync_timer_index, csid_sel, mux_config);
+
+	return 0;
 }
 
 static int cam_cci_load_gpio_queue(struct v4l2_subdev *sd,
@@ -246,7 +328,46 @@ static int cam_cci_load_gpio_queue(struct v4l2_subdev *sd,
 	base = soc_info->reg_map[0].mem_base;
 	reg_addr = CCI_GPIO_QUEUE_LOAD_ADDR(queue);
 
-	CAM_DBG(CAM_CCI, "Loading %u cmds into GPIO queue %d (reg=0x%x)",
+	/* Bind the sync timer to the CID whose line counter WAIT_SYNC gates on.
+	 * Mirrors the I2C sync path (cam_cci_core.c:1298). Written exactly once
+	 * per load; must NOT be re-written on finite-mode re-arm (that resets the
+	 * HW frame/line counter). csid_index 0 refers to sync timer 0 (FIRE) /
+	 * the CID-sync-timer register slot, not which CSID feeds it - that is
+	 * selected separately by __cci_select_sync_timer_csid() below.
+	 * CID 0 is a legitimate resolved value - gate on cid_valid, not "cid != 0".
+	 */
+	CAM_INFO(CAM_CCI,
+		"CID_SYNC_GATE_CHECK: operational_mode=%u (want %u) cid_valid=%d cid=%u",
+		c_ctrl->cci_info->operational_mode,
+		CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT,
+		c_ctrl->cci_info->cid_valid,
+		c_ctrl->cci_info->cid);
+
+	if (c_ctrl->cci_info->operational_mode ==
+			CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT &&
+	    c_ctrl->cci_info->cid_valid) {
+		uint32_t csid_index = 0;
+
+		/*
+		 * Wire the sensor's CSID line counter into this sync timer's
+		 * WAIT_SYNC comparator. See __cci_select_sync_timer_csid() for
+		 * why CSID_2 and not IFE_LITE_0.
+		 */
+		rc = __cci_select_sync_timer_csid(cci_dev, csid_index, CSID_2);
+		if (rc) {
+			CAM_ERR(CAM_CCI, "Sync timer CSID mux select failed");
+			goto release_queue;
+		}
+
+		cam_io_w_mb(c_ctrl->cci_info->cid,
+			base + CCI_SET_CID_SYNC_TIMER_ADDR +
+			(csid_index * CCI_SET_CID_SYNC_TIMER_OFFSET));
+		CAM_INFO(CAM_CCI,
+			"SET_CID_SYNC_TIMER: cid=%u csid_index=%u",
+			c_ctrl->cci_info->cid, csid_index);
+	}
+
+	CAM_INFO(CAM_CCI, "Loading %u cmds into GPIO queue %d (reg=0x%x)",
 		cmd_buf->cmd_count, queue, reg_addr);
 
 	for (i = 0; i < cmd_buf->cmd_count; i++)
@@ -256,6 +377,12 @@ static int cam_cci_load_gpio_queue(struct v4l2_subdev *sd,
 		(CCI_GPIO_WORD_COUNT_ADDR + (0x100 * queue)));
 	cam_io_w_mb(wordcount, base +
 		(CCI_GPIO_EXECUTE_WC_ADDR + (0x100 * queue)));
+	/* HW arm instant: tells the CCI GPIO sequencer how many queued words
+	 * to execute. Proves the queue was accepted, not that the GPIO edge
+	 * fired (that needs a logic analyzer).
+	 */
+	CAM_INFO(CAM_CCI, "GPIO queue armed: queue=%d wordcount=%u",
+		queue, wordcount);
 
 	mutex_unlock(&cci_dev->init_mutex);
 	return 0;
@@ -294,15 +421,32 @@ static int __cci_gpio_queue_start(struct v4l2_subdev *sd,
 		return 0;
 	}
 
+
 	val = 0x10 << (c_ctrl->cci_info->acquired_gpio_queue);
 	cam_io_w_mb(val, base + CCI_QUEUE_START_ADDR);
 
-	rc = cam_cci_poll_gpio_queue_empty(base,
-		c_ctrl->cci_info->acquired_gpio_queue);
-	if (rc)
-		CAM_ERR(CAM_CCI, "GPIO queue drain timeout: %d", rc);
-
+	CAM_DBG(CAM_CCI, "STARTED THE QUEUE : %d", c_ctrl->cci_info->acquired_gpio_queue);
 	return rc;
+}
+
+static void __cci_free_gpio_queue(struct cci_device *cci_dev,
+	struct cam_cci_ctrl *c_ctrl)
+{
+	int queue = -1;
+
+	if (c_ctrl->cci_info->acquired_gpio_queue == -1) {
+		CAM_INFO(CAM_CCI, "queue is not acquired for this cci");
+		return;
+	}
+
+	if (c_ctrl->cci_info->acquired_gpio_queue >= 0) {
+		queue = c_ctrl->cci_info->acquired_gpio_queue;
+		mutex_lock(&cci_dev->init_mutex);
+		cci_dev->gpio_queue[queue].is_acquired = false;
+		c_ctrl->cci_info->acquired_gpio_queue = -1;
+		mutex_unlock(&cci_dev->init_mutex);
+		CAM_INFO(CAM_CCI, "GPIO queue %d released", queue);
+	}
 }
 
 static int __cci_halt_gpio_queue(struct v4l2_subdev *sd,
@@ -313,7 +457,6 @@ static int __cci_halt_gpio_queue(struct v4l2_subdev *sd,
 	void __iomem *base = NULL;
 	uint32_t val = 0x00;
 	struct cci_device *cci_dev = NULL;
-	int queue = -1;
 
 	cci_dev = v4l2_get_subdevdata(sd);
 	if (!cci_dev || !c_ctrl) {
@@ -330,14 +473,7 @@ static int __cci_halt_gpio_queue(struct v4l2_subdev *sd,
 		c_ctrl->cci_info->acquired_gpio_queue);
 	cam_io_w_mb(val, base + CCI_HALT_REQ_ADDR);
 
-	if (c_ctrl->cci_info->acquired_gpio_queue >= 0) {
-		queue = c_ctrl->cci_info->acquired_gpio_queue;
-		mutex_lock(&cci_dev->init_mutex);
-		cci_dev->gpio_queue[queue].is_acquired = false;
-		c_ctrl->cci_info->acquired_gpio_queue = -1;
-		mutex_unlock(&cci_dev->init_mutex);
-		CAM_DBG(CAM_CCI, "GPIO queue %d released", queue);
-	}
+	__cci_free_gpio_queue(cci_dev, c_ctrl);
 
 	return rc;
 }
@@ -346,6 +482,20 @@ int cam_cci_fsync_core_cfg(struct v4l2_subdev *sd,
 	struct cam_cci_ctrl *cci_ctrl)
 {
 	int rc = 0;
+	void __iomem *base = NULL;
+	struct cam_hw_soc_info *soc_info = NULL;
+	struct cci_device *cci_dev = NULL;
+
+	cci_dev = v4l2_get_subdevdata(sd);
+	if (!cci_dev || !cci_ctrl) {
+		CAM_ERR(CAM_CCI,
+			"Failed: invalid params cci_dev:%pK, c_ctrl:%pK",
+			cci_dev, cci_ctrl);
+		return -EINVAL;
+	}
+
+	soc_info = &cci_dev->soc_info;
+	base = soc_info->reg_map[0].mem_base;
 
 	switch (cci_ctrl->cmd) {
 	case MSM_CCI_TIMER_FSYNC_INDEPENDENT:
@@ -354,6 +504,13 @@ int cam_cci_fsync_core_cfg(struct v4l2_subdev *sd,
 		 * start it, then release the queue immediately (transient
 		 * ownership — the queue is held only for this trigger cycle).
 		 */
+		rc = cam_cci_poll_gpio_queue_empty(base,
+			cci_ctrl->cci_info->acquired_gpio_queue);
+		if (rc)
+			CAM_ERR(CAM_CCI, "GPIO queue drain timeout: %d", rc);
+		__cci_free_gpio_queue(cci_dev, cci_ctrl);
+
+		 CAM_DBG(CAM_CCI, "configuring gpio queue");
 		rc = cam_cci_load_gpio_queue(sd, cci_ctrl,
 			&cci_ctrl->cci_info->cmd_buf);
 		if (rc) {
@@ -363,7 +520,7 @@ int cam_cci_fsync_core_cfg(struct v4l2_subdev *sd,
 		rc = __cci_gpio_queue_start(sd, cci_ctrl);
 		if (rc)
 			CAM_ERR(CAM_CCI, "GPIO queue start failed: %d", rc);
-		__cci_halt_gpio_queue(sd, cci_ctrl);
+
 		break;
 	case MSM_CCI_GPIO_QUEUE_HALT:
 		CAM_DBG(CAM_CCI, "MSM_CCI_GPIO_QUEUE_HALT");
@@ -970,6 +1127,290 @@ static int cam_cci_irq_routine(struct v4l2_subdev *sd, u32 status,
 	return 0;
 }
 
+
+static const char *cam_cci_gpio_cmd_type_str(enum cam_cci_gpio_cmd_type cmd)
+{
+	switch (cmd) {
+	case CCI_GPIO_SET_PARAM_CMD:                return "SET_PARAM";
+	case CCI_GPIO_WAIT_CMD:                     return "WAIT";
+	case CCI_GPIO_WAIT_SYNC_CMD:                return "WAIT_SYNC";
+	case CCI_GPIO_WAIT_GPIO_IN_EVENT_CMD:       return "WAIT_GPIO_IN_EVENT";
+	case CCI_GPIO_WAIT_I2C_Q_TRIG_EVENT_CMD:    return "WAIT_I2C_Q_TRIG_EVENT";
+	case CCI_GPIO_OUT_CMD:                      return "OUT";
+	case CCI_GPIO_TRIG_EVENT_CMD:               return "TRIG_EVENT";
+	case CCI_GPIO_REPORT_CMD:                   return "REPORT";
+	case CCI_GPIO_REPEAT_CMD:                   return "REPEAT";
+	case CCI_GPIO_CONTINUE_CMD:                 return "CONTINUE";
+	case CCI_GPIO_INVALID_CMD:                  return "INVALID";
+	default:                                    return "UNKNOWN";
+	}
+}
+
+static int cam_cci_prepare_delay_chain(struct cam_cci_gpio_cmd_buf *gpio_cmds,
+	uint32_t delay, uint32_t max, enum cam_cci_gpio_cmd_type op)
+{
+	int loop = delay / max;
+
+	while (loop > 0) {
+		if (gpio_cmds->cmd_count >= CCI_MAX_GPIO_QUEUE_SIZE) {
+			CAM_ERR(CAM_CCI, "GPIO cmd buffer overflow in delay chain");
+			return -EOVERFLOW;
+		}
+		gpio_cmds->buf[gpio_cmds->cmd_count] = max << 4 | op;
+		gpio_cmds->cmd_count++;
+		delay -= max;
+		--loop;
+	}
+
+	if (delay > 0) {
+		if (gpio_cmds->cmd_count >= CCI_MAX_GPIO_QUEUE_SIZE) {
+			CAM_ERR(CAM_CCI, "GPIO cmd buffer overflow in delay chain");
+			return -EOVERFLOW;
+		}
+		gpio_cmds->buf[gpio_cmds->cmd_count] = delay << 4 | op;
+		gpio_cmds->cmd_count++;
+	}
+
+	return 0;
+}
+
+int cam_cci_fill_gpio_cmd_buffer(struct cam_cci_gpio_cmd_buf *gpio_cmds,
+	int op, uint32_t val)
+{
+	uint32_t delay = 0;
+	int rc = 0;
+
+	if (gpio_cmds->cmd_count >= CCI_MAX_GPIO_QUEUE_SIZE)
+		return -EOVERFLOW;
+
+	CAM_DBG(CAM_CCI, "Adding new gpio cmd %s val %u",
+		cam_cci_gpio_cmd_type_str(op), val);
+
+	switch (op) {
+	case CCI_GPIO_SET_PARAM_CMD:
+		/* val is sensor number to which WAIT_SYNC cmd needs to be synchronized to */
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	case CCI_GPIO_WAIT_CMD: {
+		/* val is wait count [31:4] */
+		delay = NSEC_TO_CCI_CLK_CYCLES(val);
+		CAM_DBG(CAM_CCI, "val %u delay %u", val, delay);
+		if (delay > CCI_GPIO_MAX_DELAY_28BIT_TIMER) {
+			rc = cam_cci_prepare_delay_chain(gpio_cmds, delay,
+				CCI_GPIO_MAX_DELAY_28BIT_TIMER, op);
+			if (rc < 0)
+				return rc;
+		} else {
+			gpio_cmds->buf[gpio_cmds->cmd_count] = delay << 4 | op;
+			gpio_cmds->cmd_count++;
+		}
+		break;
+	}
+	case CCI_GPIO_WAIT_SYNC_CMD: {
+		/* val is the raw line number to sync against, landing in [17:4].
+		 * Matches the CCI I2C sync path (cam_cci_core.c:1357):
+		 *   val = CCI_I2C_WAIT_SYNC_CMD | (line << 4);
+		 * A line number is NOT a nanosecond delay - do not NSEC-convert it.
+		 */
+		if (val > CCI_GPIO_MAX_DELAY_14BIT_TIMER) {
+			CAM_ERR(CAM_CCI,
+				"WAIT_SYNC line %u exceeds 14-bit field (max %u)",
+				val, CCI_GPIO_MAX_DELAY_14BIT_TIMER);
+			return -EINVAL;
+		}
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	}
+	case CCI_GPIO_WAIT_GPIO_IN_EVENT_CMD:
+		/* val is TRIG_TYPE[9:8] GPIO_IN# [5:4] */
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	case CCI_GPIO_WAIT_I2C_Q_TRIG_EVENT_CMD:
+		/* val is I2C Queue # [5:4] */
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	case CCI_GPIO_OUT_CMD:
+		/* val is GPIO_VALUE[16:12] GPIO_WR_EN[8:4] */
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	case CCI_GPIO_TRIG_EVENT_CMD:
+		/* this is always used with WAIT_GPIO_EVENT from I2C queue cmd set
+		 * val is 0 */
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	case CCI_GPIO_REPORT_CMD:
+		/* val is Capture Report Data [9] IRQ_EN[8] REPORT_ID[7:4] */
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	case CCI_GPIO_REPEAT_CMD:
+		/* val is REPEAT COUNT [9:4] */
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	case CCI_GPIO_CONTINUE_CMD:
+		/* specifies the end of repeat loop. This should be the last cmd in a queue
+		 * val is 0 */
+		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
+		gpio_cmds->cmd_count++;
+		break;
+	default:
+		CAM_ERR(CAM_CCI, "Unsupported GPIO Queue operation %s:%d",
+			cam_cci_gpio_cmd_type_str(op), op);
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+int cam_cci_timing_schema_to_cmd_buf(struct cci_gpio_timing_schema *schema,
+	struct cam_cci_gpio_cmd_buf *cmd_buf,
+	uint32_t operational_mode, uint16_t csid_cid, bool cid_valid)
+{
+	uint8_t gpio_w_en = 0;
+	uint16_t gpio_val = 0;
+	bool pending_gpio_out_cmd = false;
+	int32_t gpio_idx = -1;
+	size_t i;
+	int rc;
+	bool line_anchor_mode =
+		(operational_mode == CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT);
+
+	if (!schema || !cmd_buf) {
+		CAM_ERR(CAM_CCI, "Invalid params schema=%pK cmd_buf=%pK",
+			schema, cmd_buf);
+		return -EINVAL;
+	}
+
+
+	if (schema->event_count == 0 ||
+	    schema->event_count > CAM_CCI_TIMER_MAX_EVENTS) {
+		CAM_ERR(CAM_CCI, "Invalid event_count=%u (valid: 1..%d)",
+			schema->event_count, CAM_CCI_TIMER_MAX_EVENTS);
+		return -EINVAL;
+	}
+
+
+	/* Initialize cmd_buf - prevents helper from resetting it */
+	cmd_buf->cmd_count = 0;
+	cmd_buf->cmd_buf_ready = false;
+	memset(&cmd_buf->buf, 0, sizeof(cmd_buf->buf));
+
+	/* Convert events using the comprehensive helper */
+	for (i = 0; i < schema->event_count; i++) {
+		bool use_line_anchor = line_anchor_mode && cid_valid &&
+			(schema->events[i].external_event.cid_info.line_to_trigger > 0);
+
+		/* Handle delay / line anchor */
+		if (use_line_anchor || schema->events[i].delay_to_trigger_ns) {
+			if (pending_gpio_out_cmd) {
+				/* Flush pending OUT command using helper */
+				rc = cam_cci_fill_gpio_cmd_buffer(
+					cmd_buf,
+					CCI_GPIO_OUT_CMD,
+					(gpio_val << 8) | gpio_w_en);
+				if (rc < 0) {
+					CAM_ERR(CAM_CCI,
+						"Failed to add OUT cmd: %d", rc);
+					return rc;
+				}
+				pending_gpio_out_cmd = false;
+			}
+			gpio_w_en = 0;
+			gpio_val = 0;
+
+			if (use_line_anchor) {
+				uint16_t line =
+					schema->events[i].external_event.cid_info.line_to_trigger;
+
+				/* HW line anchor: SET_PARAM selects the CSID CID
+				 * the sync timer counts lines against, then
+				 * WAIT_SYNC blocks until that line is reached.
+				 * The line number is a raw line count, not a
+				 * nanosecond delay. The timer itself is bound to
+				 * the CID by SET_CID_SYNC_TIMER at load time (see
+				 * cam_cci_load_gpio_queue).
+				 */
+				rc = cam_cci_fill_gpio_cmd_buffer(
+					cmd_buf,
+					CCI_GPIO_SET_PARAM_CMD,
+					csid_cid);
+				if (rc < 0) {
+					CAM_ERR(CAM_CCI,
+						"Failed to add SET_PARAM cmd: %d",
+						rc);
+					return rc;
+				}
+				rc = cam_cci_fill_gpio_cmd_buffer(
+					cmd_buf,
+					CCI_GPIO_WAIT_SYNC_CMD,
+					line);
+				if (rc < 0) {
+					CAM_ERR(CAM_CCI,
+						"Failed to add WAIT_SYNC cmd: %d",
+						rc);
+					return rc;
+				}
+				CAM_DBG(CAM_CCI,
+					"Line anchor: cid=%u line=%u", csid_cid, line);
+			} else {
+				/* Add WAIT command using helper - handles delay chaining */
+				rc = cam_cci_fill_gpio_cmd_buffer(
+					cmd_buf,
+					CCI_GPIO_WAIT_CMD,
+					schema->events[i].delay_to_trigger_ns);
+				if (rc < 0) {
+					CAM_ERR(CAM_CCI,
+						"Failed to add WAIT cmd: %d", rc);
+					return rc;
+				}
+			}
+		}
+
+		/* Get GPIO index */
+		gpio_idx = cam_sensor_util_remap_timer_to_gpioq_mask(schema->events[i].gpio_number);
+		if (gpio_idx < 0) {
+			CAM_ERR(CAM_CCI, "Invalid GPIO number %lld",
+				schema->events[i].gpio_number);
+			return -EINVAL;
+		}
+
+		/* Build GPIO command */
+		gpio_w_en |= 1 << gpio_idx;
+		if (schema->events[i].level)
+			gpio_val |= BIT(gpio_idx);
+		else
+			gpio_val &= ~BIT(gpio_idx);
+		pending_gpio_out_cmd = true;
+	}
+
+	/* Flush final OUT command using helper */
+	if (pending_gpio_out_cmd) {
+		rc = cam_cci_fill_gpio_cmd_buffer(
+			cmd_buf,
+			CCI_GPIO_OUT_CMD,
+			(gpio_val << 8) | gpio_w_en);
+		if (rc < 0) {
+			CAM_ERR(CAM_CCI,
+				"Failed to add final OUT cmd: %d", rc);
+			return rc;
+		}
+	}
+
+	cmd_buf->cmd_buf_ready = true;
+
+	CAM_DBG(CAM_CCI, "Converted timing schema to cmd_buf: %d commands",
+		cmd_buf->cmd_count);
+
+	return 0;
+}
+
 static struct v4l2_subdev_core_ops cci_subdev_core_ops = {
 	.ioctl = cam_cci_subdev_ioctl,
 #ifdef CONFIG_COMPAT
@@ -1224,241 +1665,3 @@ void cam_cci_exit_module(void)
 
 MODULE_DESCRIPTION("MSM CCI driver");
 MODULE_LICENSE("GPL v2");
-
-static const char *cam_cci_gpio_cmd_type_str(enum cam_cci_gpio_cmd_type cmd)
-{
-	switch (cmd) {
-	case CCI_GPIO_SET_PARAM_CMD:                return "SET_PARAM";
-	case CCI_GPIO_WAIT_CMD:                     return "WAIT";
-	case CCI_GPIO_WAIT_SYNC_CMD:                return "WAIT_SYNC";
-	case CCI_GPIO_WAIT_GPIO_IN_EVENT_CMD:       return "WAIT_GPIO_IN_EVENT";
-	case CCI_GPIO_WAIT_I2C_Q_TRIG_EVENT_CMD:    return "WAIT_I2C_Q_TRIG_EVENT";
-	case CCI_GPIO_OUT_CMD:                      return "OUT";
-	case CCI_GPIO_TRIG_EVENT_CMD:               return "TRIG_EVENT";
-	case CCI_GPIO_REPORT_CMD:                   return "REPORT";
-	case CCI_GPIO_REPEAT_CMD:                   return "REPEAT";
-	case CCI_GPIO_CONTINUE_CMD:                 return "CONTINUE";
-	case CCI_GPIO_INVALID_CMD:                  return "INVALID";
-	default:                                    return "UNKNOWN";
-	}
-}
-
-static int cam_cci_prepare_delay_chain(struct cam_cci_gpio_cmd_buf *gpio_cmds,
-	uint32_t delay, uint32_t max, enum cam_cci_gpio_cmd_type op)
-{
-	int loop = delay / max;
-
-	while (loop > 0) {
-		if (gpio_cmds->cmd_count >= CCI_MAX_GPIO_QUEUE_SIZE) {
-			CAM_ERR(CAM_CCI, "GPIO cmd buffer overflow in delay chain");
-			return -EOVERFLOW;
-		}
-		gpio_cmds->buf[gpio_cmds->cmd_count] = max << 4 | op;
-		gpio_cmds->cmd_count++;
-		delay -= max;
-		--loop;
-	}
-
-	if (delay > 0) {
-		if (gpio_cmds->cmd_count >= CCI_MAX_GPIO_QUEUE_SIZE) {
-			CAM_ERR(CAM_CCI, "GPIO cmd buffer overflow in delay chain");
-			return -EOVERFLOW;
-		}
-		gpio_cmds->buf[gpio_cmds->cmd_count] = delay << 4 | op;
-		gpio_cmds->cmd_count++;
-	}
-
-	return 0;
-}
-
-int cam_cci_fill_gpio_cmd_buffer(struct cam_cci_gpio_cmd_buf *gpio_cmds,
-	int op, uint32_t val)
-{
-	uint32_t delay = 0;
-	int rc = 0;
-
-	if (gpio_cmds->cmd_count >= CCI_MAX_GPIO_QUEUE_SIZE)
-		return -EOVERFLOW;
-
-	CAM_DBG(CAM_CCI, "Adding new gpio cmd %s val %u",
-		cam_cci_gpio_cmd_type_str(op), val);
-
-	switch (op) {
-	case CCI_GPIO_SET_PARAM_CMD:
-		/* val is sensor number to which WAIT_SYNC cmd needs to be synchronized to */
-		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
-		gpio_cmds->cmd_count++;
-		break;
-	case CCI_GPIO_WAIT_CMD: {
-		/* val is wait count [31:4] */
-		delay = NSEC_TO_CCI_CLK_CYCLES(val);
-		CAM_DBG(CAM_CCI, "val %u delay %u", val, delay);
-		if (delay > CCI_GPIO_MAX_DELAY_28BIT_TIMER) {
-			rc = cam_cci_prepare_delay_chain(gpio_cmds, delay,
-				CCI_GPIO_MAX_DELAY_28BIT_TIMER, op);
-			if (rc < 0)
-				return rc;
-		} else {
-			gpio_cmds->buf[gpio_cmds->cmd_count] = delay << 4 | op;
-			gpio_cmds->cmd_count++;
-		}
-		break;
-	}
-	case CCI_GPIO_WAIT_SYNC_CMD: {
-		/* val is wait count [31:18] Line number to be in sync with[17:4] */
-		delay = NSEC_TO_CCI_CLK_CYCLES(val);
-		CAM_DBG(CAM_CCI, "val %u delay %u", val, delay);
-		if (delay > CCI_GPIO_MAX_DELAY_14BIT_TIMER) {
-			rc = cam_cci_prepare_delay_chain(gpio_cmds, delay,
-				CCI_GPIO_MAX_DELAY_14BIT_TIMER, op);
-			if (rc < 0)
-				return rc;
-		} else {
-			gpio_cmds->buf[gpio_cmds->cmd_count] = delay << 3 | op;
-			gpio_cmds->cmd_count++;
-		}
-		break;
-	}
-	case CCI_GPIO_WAIT_GPIO_IN_EVENT_CMD:
-		/* val is TRIG_TYPE[9:8] GPIO_IN# [5:4] */
-		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
-		gpio_cmds->cmd_count++;
-		break;
-	case CCI_GPIO_WAIT_I2C_Q_TRIG_EVENT_CMD:
-		/* val is I2C Queue # [5:4] */
-		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
-		gpio_cmds->cmd_count++;
-		break;
-	case CCI_GPIO_OUT_CMD:
-		/* val is GPIO_VALUE[16:12] GPIO_WR_EN[8:4] */
-		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
-		gpio_cmds->cmd_count++;
-		break;
-	case CCI_GPIO_TRIG_EVENT_CMD:
-		/* this is always used with WAIT_GPIO_EVENT from I2C queue cmd set
-		 * val is 0 */
-		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
-		gpio_cmds->cmd_count++;
-		break;
-	case CCI_GPIO_REPORT_CMD:
-		/* val is Capture Report Data [9] IRQ_EN[8] REPORT_ID[7:4] */
-		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
-		gpio_cmds->cmd_count++;
-		break;
-	case CCI_GPIO_REPEAT_CMD:
-		/* val is REPEAT COUNT [9:4] */
-		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
-		gpio_cmds->cmd_count++;
-		break;
-	case CCI_GPIO_CONTINUE_CMD:
-		/* specifies the end of repeat loop. This should be the last cmd in a queue
-		 * val is 0 */
-		gpio_cmds->buf[gpio_cmds->cmd_count] = val << 4 | op;
-		gpio_cmds->cmd_count++;
-		break;
-	default:
-		CAM_ERR(CAM_CCI, "Unsupported GPIO Queue operation %s:%d",
-			cam_cci_gpio_cmd_type_str(op), op);
-		return -EINVAL;
-	}
-
-	return 0;
-}
-
-int cam_cci_timing_schema_to_cmd_buf(struct cci_gpio_timing_schema *schema,
-	struct cam_cci_gpio_cmd_buf *cmd_buf)
-{
-	uint8_t gpio_w_en = 0;
-	uint16_t gpio_val = 0;
-	bool pending_gpio_out_cmd = false;
-	int32_t gpio_idx = -1;
-	size_t i;
-	int rc;
-
-	if (!schema || !cmd_buf) {
-		CAM_ERR(CAM_CCI, "Invalid params schema=%pK cmd_buf=%pK",
-			schema, cmd_buf);
-		return -EINVAL;
-	}
-
-	if (schema->event_count == 0 ||
-	    schema->event_count > CAM_CCI_TIMER_MAX_EVENTS) {
-		CAM_ERR(CAM_CCI, "Invalid event_count=%u (valid: 1..%d)",
-			schema->event_count, CAM_CCI_TIMER_MAX_EVENTS);
-		return -EINVAL;
-	}
-
-	/* Initialize cmd_buf - prevents helper from resetting it */
-	cmd_buf->cmd_count = 0;
-	cmd_buf->cmd_buf_ready = false;
-	memset(&cmd_buf->buf, 0, sizeof(cmd_buf->buf));
-
-	/* Convert events using the comprehensive helper */
-	for (i = 0; i < schema->event_count; i++) {
-		/* Handle delay */
-		if (schema->events[i].delay_to_trigger_ns) {
-			if (pending_gpio_out_cmd) {
-				/* Flush pending OUT command using helper */
-				rc = cam_cci_fill_gpio_cmd_buffer(
-					cmd_buf,
-					CCI_GPIO_OUT_CMD,
-					(gpio_val << 8) | gpio_w_en);
-				if (rc < 0) {
-					CAM_ERR(CAM_CCI,
-						"Failed to add OUT cmd: %d", rc);
-					return rc;
-				}
-				pending_gpio_out_cmd = false;
-			}
-			gpio_w_en = 0;
-			gpio_val = 0;
-
-			/* Add WAIT command using helper - handles delay chaining */
-			rc = cam_cci_fill_gpio_cmd_buffer(
-				cmd_buf,
-				CCI_GPIO_WAIT_CMD,
-				schema->events[i].delay_to_trigger_ns);
-			if (rc < 0) {
-				CAM_ERR(CAM_CCI,
-					"Failed to add WAIT cmd: %d", rc);
-				return rc;
-			}
-		}
-
-		/* Get GPIO index */
-		gpio_idx = cam_sensor_util_get_gpio_index(schema->events[i].gpio_number);
-		if (gpio_idx < 0) {
-			CAM_ERR(CAM_CCI, "Invalid GPIO number %lld",
-				schema->events[i].gpio_number);
-			return -EINVAL;
-		}
-
-		/* Build GPIO command */
-		gpio_w_en |= 1 << gpio_idx;
-		if (schema->events[i].level)
-			gpio_val |= BIT(gpio_idx);
-		else
-			gpio_val &= ~BIT(gpio_idx);
-		pending_gpio_out_cmd = true;
-	}
-
-	/* Flush final OUT command using helper */
-	if (pending_gpio_out_cmd) {
-		rc = cam_cci_fill_gpio_cmd_buffer(
-			cmd_buf,
-			CCI_GPIO_OUT_CMD,
-			(gpio_val << 8) | gpio_w_en);
-		if (rc < 0) {
-			CAM_ERR(CAM_CCI,
-				"Failed to add final OUT cmd: %d", rc);
-			return rc;
-		}
-	}
-
-	cmd_buf->cmd_buf_ready = true;
-
-	CAM_DBG(CAM_CCI, "Converted timing schema to cmd_buf: %d commands",
-		cmd_buf->cmd_count);
-
-	return 0;
-}

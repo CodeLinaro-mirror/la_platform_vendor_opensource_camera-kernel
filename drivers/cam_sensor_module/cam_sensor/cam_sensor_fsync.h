@@ -18,14 +18,25 @@ struct cam_sensor_ctrl_t;
  * @num_queues: Number of GPIO queues needed for this request
  * @request_id: Request ID this slot belongs to
  * @is_valid:   Slot contains a valid, unconsumed fsync configuration
+ * @operational_mode: enum cci_timer_gpio_ops_mode this slot was built for;
+ *                    staged down to CCI at apply time so the queue load can
+ *                    bind the sync timer for ASYNC_CID_INPUT mode
+ * @sync_info:  Decoded blob this slot was built from, retained so apply time
+ *              can rebuild cmd_buf once the CRM-resolved CID is known
+ *              (ASYNC_CID_INPUT defers the build out of the decode path).
+ *              By-value storage covers operational_mode + timer[0], which is
+ *              all the single-timer path consumes.
  */
 struct cam_sensor_fsync_slot {
 	struct cam_cci_gpio_cmd_buf cmd_buf[GPIO_Q_MAX];
 	uint8_t                     num_queues;
 	int64_t                     request_id;
 	bool                        is_valid;
+	uint32_t                    operational_mode;
+	struct cci_sync_info        sync_info;
 };
 
+int cam_sensor_fsync_configure_blob(struct cam_sensor_ctrl_t *s_ctrl, uint32_t num_timers);
 /**
  * cam_sensor_fsync_handle_blob - Handle CAM_SENSOR_GENERIC_BLOB_SYNC_INFO blob
  * @blob_data: Raw pointer to blob payload

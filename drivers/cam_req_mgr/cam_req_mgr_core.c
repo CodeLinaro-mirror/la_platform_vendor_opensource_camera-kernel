@@ -1152,6 +1152,7 @@ static void __cam_req_mgr_flush_req_slot(
 			tbl->slot[idx].req_apply_map = 0;
 			tbl->slot[idx].state = CRM_REQ_STATE_EMPTY;
 			tbl->slot[idx].ops.apply_at_eof = false;
+			tbl->slot[idx].ops.eof_extra_apply_map = 0;
 			for (i = 0; i < MAX_DEV_FOR_SPECIAL_OPS; i++)
 				tbl->slot[idx].ops.dev_hdl[i] = -1;
 			tbl->slot[idx].ops.num_dev = 0;
@@ -1236,6 +1237,7 @@ static void __cam_req_mgr_reset_req_slot(struct cam_req_mgr_core_link *link,
 		tbl->slot[idx].inject_delay_at_sof = 0;
 		tbl->slot[idx].inject_delay_at_eof = 0;
 		tbl->slot[idx].ops.apply_at_eof = false;
+		tbl->slot[idx].ops.eof_extra_apply_map = 0;
 		for (i = 0; i < MAX_DEV_FOR_SPECIAL_OPS; i++)
 			tbl->slot[idx].ops.dev_hdl[i] = -1;
 		tbl->slot[idx].ops.num_dev = 0;
@@ -2639,6 +2641,74 @@ static int __cam_req_mgr_process_req(struct cam_req_mgr_core_link *link,
 			goto end;
 		}
 	}
+
+	/*
+	 * EOF fsync re-arm dispatch. Placed before the REQ_APPLIED early-exit
+	 * on purpose: at EOF the slot is already REQ_APPLIED (all devices,
+	 * including the sensor, finished at SOF), so __cam_req_mgr_send_req()
+	 * is never reached. A device flagged in eof_extra_apply_map gets one
+	 * extra apply_req() at EOF for the req_id already resolved at SOF
+	 * (link->req.apply_data survives SOF->EOF). This touches neither
+	 * req_apply_map nor slot->status, so the REQ_APPLIED goto below still
+	 * runs unchanged.
+	 */
+	if (trigger == CAM_TRIGGER_POINT_EOF) {
+		struct cam_req_mgr_apply_request eof_apply_req;
+		int extra_rc;
+
+		apply_data = link->req.apply_data;
+
+		CAM_DBG(CAM_CRM, "ENTER FOR EXTRA EOF OPER");
+		for (i = 0; i < link->num_devs; i++) {
+			dev = &link->l_dev[i];
+			pd = dev->dev_info.p_delay;
+			if (pd >= CAM_PIPELINE_DELAY_MAX)
+				continue;
+
+			idx = apply_data[pd].idx;
+			tbl_slot = &dev->pd_tbl->slot[idx];
+
+			if (dev->dev_bit < 0 || dev->dev_bit >= 32 ||
+				!(tbl_slot->ops.eof_extra_apply_map & BIT(dev->dev_bit)))
+				continue;
+
+			if (apply_data[pd].skip_idx || (apply_data[pd].req_id < 0)) {
+				tbl_slot->ops.eof_extra_apply_map &= ~BIT(dev->dev_bit);
+				// mostly this needs to be moved out or remove
+				//if (atomic_read(&link->eof_event_cnt) > 0)
+				//	atomic_dec(&link->eof_event_cnt);
+				CAM_INFO(CAM_REQ, "Skipping extra eof");
+				continue;
+			}
+
+			memset(&eof_apply_req, 0, sizeof(eof_apply_req));
+			eof_apply_req.link_hdl = link->link_hdl;
+			eof_apply_req.dev_hdl = dev->dev_hdl;
+			eof_apply_req.request_id = apply_data[pd].req_id;
+			eof_apply_req.trigger_point = trigger;
+			eof_apply_req.report_if_bubble = 0;
+			eof_apply_req.re_apply = false;
+
+			/* One-shot: clear (and release the eof_event_cnt arm) before
+			 * calling, so a re-entrant add_req for a later req_id on this
+			 * slot is not suppressed by this callback.
+			 */
+			tbl_slot->ops.eof_extra_apply_map &= ~BIT(dev->dev_bit);
+			if (atomic_read(&link->eof_event_cnt) > 0)
+				atomic_dec(&link->eof_event_cnt);
+
+			if (dev->ops && dev->ops->apply_req) {
+				CAM_INFO(CAM_CRM, "ABT TO APPLY WITH APPLY_REQ");
+				extra_rc = dev->ops->apply_req(&eof_apply_req);
+				if (extra_rc < 0)
+					CAM_ERR(CAM_CRM,
+						"dev %s EOF fsync re-arm failed req %lld rc %d link 0x%x",
+						dev->dev_info.name, eof_apply_req.request_id,
+						extra_rc, link->link_hdl);
+			}
+		}
+	}
+
 	mutex_unlock(&session->lock);
 
 	rc = __cam_req_mgr_send_req(link, link->req.in_q, trigger, &dev);
@@ -2691,6 +2761,8 @@ static int __cam_req_mgr_process_req(struct cam_req_mgr_core_link *link,
 		if (link->retry_cnt)
 			link->retry_cnt = 0;
 
+		CAM_DBG(CAM_CRM, "SEND_REQ IS SUCCESS req_id %lld",
+			in_q->slot[in_q->rd_idx].req_id);
 		/* Check for any long exposure settings */
 		__cam_req_mgr_validate_crm_wd_timer(link);
 
@@ -2721,14 +2793,17 @@ static int __cam_req_mgr_process_req(struct cam_req_mgr_core_link *link,
 			idx = apply_data[pd].idx;
 			tbl_slot = &dev->pd_tbl->slot[idx];
 
-			if ((apply_data[pd].req_id != -1) &&
-				(tbl_slot->req_apply_map != dev->pd_tbl->dev_mask)) {
+			if (((apply_data[pd].req_id != -1) &&
+				(tbl_slot->req_apply_map != dev->pd_tbl->dev_mask)) ||
+				(tbl_slot->ops.eof_extra_apply_map)) {
+				CAM_INFO(CAM_CRM, "EXTRA EOF IS STILL TO BE PERFORM");
 				is_applied = false;
 				break;
 			}
 		}
 
 		if (is_applied) {
+			CAM_DBG(CAM_CRM, "ALL REQS IS APPLIED");
 			slot->status = CRM_SLOT_STATUS_REQ_APPLIED;
 
 			/*
@@ -3259,10 +3334,12 @@ static void __cam_req_mgr_free_link(struct cam_req_mgr_core_link *link)
 
 	/*
 	 * Acquire link->lock to synchronize with cam_req_mgr_cb_add_req()
-	 * and prevent TOCTOU race when freeing in_q
+	 * and schedule_request paths that read link->parent; null both
+	 * pointers inside the lock so readers see a consistent state.
 	 */
 	mutex_lock(&link->lock);
 	CAM_MEM_FREE(link->req.in_q);
+	link->parent = NULL;
 	link->req.in_q = NULL;
 	mutex_unlock(&link->lock);
 
@@ -4035,6 +4112,24 @@ int cam_req_mgr_process_add_req(void *priv, void *data)
 		}
 	}
 
+	/*
+	 * Flag this device for an extra apply_req() at EOF (for fsync queue
+	 * re-arm). Independent of apply_at_eof/trigger_eof: only sets a bit in
+	 * eof_extra_apply_map, so it never defers the normal SOF apply.
+	 */
+	if (add_req->eof_extra_apply) {
+		if (device->dev_bit < 0 || device->dev_bit >= 32) {
+			CAM_ERR(CAM_REQ,
+				"Req_id %llu slot:%d invalid dev_bit %lld for Device: %s on link 0x%x, cannot set eof_extra_apply",
+				add_req->req_id, idx, device->dev_bit,
+				device->dev_info.name, link->link_hdl);
+			mutex_unlock(&link->req.lock);
+			return -EINVAL;
+		}
+
+		slot->ops.eof_extra_apply_map |= BIT(device->dev_bit);
+	}
+
 	if (slot->state != CRM_REQ_STATE_PENDING &&
 		slot->state != CRM_REQ_STATE_EMPTY) {
 		CAM_WARN(CAM_CRM,
@@ -4682,6 +4777,13 @@ static int __cam_req_mgr_validate_manual_trigger_req(
 		CAM_ERR(CAM_CRM,
 			"Request req: %lld on link 0x%x for dev: %s is already added",
 			add_req->req_id, link->link_hdl, device->dev_info.name);
+		return -EINVAL;
+	}
+
+	if (add_req->eof_extra_apply) {
+		CAM_ERR(CAM_CRM,
+			"eof_extra_apply not supported in manual trigger mode for req: %lld on link 0x%x",
+			add_req->req_id, link->link_hdl);
 		return -EINVAL;
 	}
 
@@ -5634,10 +5736,10 @@ static int cam_req_mgr_cb_add_req(struct cam_req_mgr_add_request *add_req)
 	}
 
 	CAM_DBG(CAM_REQ,
-		"dev name %s dev_hdl %d dev req %lld, trigger_eof %d link_state %d on link 0x%x",
+		"dev name %s dev_hdl %d dev req %lld, trigger_eof %d eof_extra_apply %d link_state %d on link 0x%x",
 		__cam_req_mgr_dev_handle_to_name(add_req->dev_hdl, link),
 		add_req->dev_hdl, add_req->req_id, add_req->trigger_eof,
-		link->state, link->link_hdl);
+		add_req->eof_extra_apply, link->state, link->link_hdl);
 
 	mutex_lock(&link->lock);
 
@@ -5686,7 +5788,13 @@ static int cam_req_mgr_cb_add_req(struct cam_req_mgr_add_request *add_req)
 	dev_req->skip_at_eof = add_req->skip_at_eof;
 	dev_req->trigger_skip = add_req->trigger_skip;
 	dev_req->external_trigger = add_req->external_trigger;
-	if (dev_req->trigger_eof) {
+	dev_req->eof_extra_apply = add_req->eof_extra_apply;
+	/*
+	 * eof_extra_apply must also arm eof_event_cnt, or the "no eof event"
+	 * early-exit in __cam_req_mgr_process_req() drops the EOF trigger
+	 * before the re-arm dispatch runs.
+	 */
+	if (dev_req->trigger_eof || dev_req->eof_extra_apply) {
 		atomic_inc(&link->eof_event_cnt);
 		CAM_DBG(CAM_REQ, "Req_id: %llu, eof_event_cnt: %d, link 0x%x",
 			dev_req->req_id, link->eof_event_cnt, link->link_hdl);
@@ -6297,6 +6405,40 @@ static int cam_req_mgr_cb_notify_msg(
 			break;
 		}
 	}
+		break;
+	case CAM_REQ_MGR_MSG_CSID_VC_DT_INFO:
+	case CAM_REQ_MGR_MSG_CID_INFO:
+		/*
+		 * CSID_VC_DT_INFO: sensor publishes the VC/DT it wants CID based
+		 *   fsync on; fan it out to the ISP/CSID subdevs so they can look
+		 *   up the CID programmed for that VC/DT.
+		 * CID_INFO: ISP returns the programmed CID; fan it back out so the
+		 *   sensor can drive the CCI ASYNC_CID_INPUT timer with it.
+		 * Both directions reuse the same peer fan-out; the sender is skipped.
+		 */
+		for (i = 0; i < link->num_devs; i++) {
+			dev = &link->l_dev[i];
+			if (msg->dev_hdl == dev->dev_hdl)
+				continue;
+
+			evt_data.req_id = msg->req_id;
+			evt_data.dev_hdl = dev->dev_hdl;
+			evt_data.link_hdl = link->link_hdl;
+			evt_data.evt_type =
+				(msg->msg_type == CAM_REQ_MGR_MSG_CSID_VC_DT_INFO) ?
+				CAM_REQ_MGR_LINK_EVT_CSID_VC_DT_INFO :
+				CAM_REQ_MGR_LINK_EVT_CID_INFO;
+			evt_data.u.cid_sync_info = msg->u.cid_sync_info;
+
+			if (dev->ops && dev->ops->process_evt) {
+				rc = dev->ops->process_evt(&evt_data);
+				if (rc)
+					CAM_ERR(CAM_CRM,
+						"Failed to send msg:%d on link 0x%x dev 0x%x",
+						msg->msg_type, link->link_hdl,
+						dev->dev_hdl);
+			}
+		}
 		break;
 	default:
 		rc = -EINVAL;
@@ -7007,12 +7149,15 @@ int cam_req_mgr_schedule_request(
 		goto end;
 	}
 
+	mutex_lock(&link->lock);
 	session = (struct cam_req_mgr_core_session *)link->parent;
 	if (!session) {
 		CAM_WARN(CAM_CRM, "session ptr NULL %x", sched_req->link_hdl);
+		mutex_unlock(&link->lock);
 		rc = -EINVAL;
 		goto end;
 	}
+	mutex_unlock(&link->lock);
 
 	if (sched_req->req_id <= link->last_flush_id) {
 		CAM_INFO(CAM_CRM,
@@ -7071,12 +7216,15 @@ int cam_req_mgr_schedule_request_v2(
 		goto end;
 	}
 
+	mutex_lock(&link->lock);
 	session = (struct cam_req_mgr_core_session *)link->parent;
 	if (!session) {
 		CAM_WARN(CAM_CRM, "session ptr NULL %x", sched_req->link_hdl);
+		mutex_unlock(&link->lock);
 		rc = -EINVAL;
 		goto end;
 	}
+	mutex_unlock(&link->lock);
 
 	if (sched_req->req_id <= link->last_flush_id) {
 		CAM_INFO(CAM_CRM,
@@ -7176,12 +7324,15 @@ int cam_req_mgr_schedule_request_v3(
 		goto end;
 	}
 
+	mutex_lock(&link->lock);
 	session = (struct cam_req_mgr_core_session *)link->parent;
 	if (!session) {
 		CAM_WARN(CAM_CRM, "session ptr NULL %x", sched_req->link_hdl);
+		mutex_unlock(&link->lock);
 		rc = -EINVAL;
 		goto end;
 	}
+	mutex_unlock(&link->lock);
 
 	if (sched_req->req_id <= link->last_flush_id) {
 		CAM_INFO(CAM_CRM,

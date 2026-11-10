@@ -461,6 +461,10 @@ struct csiphy_qmargin_sweep_data {
  * @domain_id_security         : Flag to determine if target has domain-id based security
  * @preamble_enable            : To enable preamble pattern
  * @is_aggregator_rx           : Is PHY an RX for aggregator
+ * @agg_secure_active          : Aggregator RX only, PHY secure mode is configured (once for all
+ *                               sessions sharing the PHY)
+ * @agg_secure_slot            : Aggregator RX only, session slot whose secure info was used
+ *                               to configure the secure mode
  */
 struct csiphy_device {
 	char                                     device_name[CAM_CTX_DEV_NAME_MAX_LENGTH];
@@ -500,6 +504,8 @@ struct csiphy_device {
 	bool                                     domain_id_security;
 	uint16_t                                 preamble_enable;
 	bool                                     is_aggregator_rx;
+	bool                                     agg_secure_active;
+	int32_t                                  agg_secure_slot;
 	uint32_t                                 lanes_enabled;
 	struct cam_lanes_assigned_info           lanes_assigned[
 					CSIPHY_MAX_INSTANCES_PER_AGGREG_RX_PHY];
