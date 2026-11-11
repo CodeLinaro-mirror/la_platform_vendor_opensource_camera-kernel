@@ -517,6 +517,34 @@ int cam_ife_csid_cid_reserve(struct cam_ife_csid_cid_data *cid_data,
 	return 0;
 }
 
+int cam_ife_csid_get_cid_for_vc_dt(struct cam_ife_csid_cid_data *cid_data,
+	uint32_t vc, uint32_t dt, uint32_t *cid)
+{
+	int i, j;
+
+	if (!cid_data || !cid)
+		return -EINVAL;
+
+	for (i = 0; i < CAM_IFE_CSID_CID_MAX; i++) {
+		if (!cid_data[i].cid_cnt)
+			continue;
+
+		for (j = 0; j < cid_data[i].num_vc_dt; j++) {
+			if (cid_data[i].vc_dt[j].valid &&
+				cid_data[i].vc_dt[j].vc == vc &&
+				cid_data[i].vc_dt[j].dt == dt) {
+				*cid = i;
+				CAM_DBG(CAM_ISP,
+					"Found cid:%d for vc:%d dt:%d", i, vc, dt);
+				return 0;
+			}
+		}
+	}
+
+	CAM_DBG(CAM_ISP, "No cid programmed for vc:%d dt:%d", vc, dt);
+	return -ENODEV;
+}
+
 int cam_ife_csid_cid_release(
 	struct cam_ife_csid_cid_data *cid_data,
 	uint32_t hw_idx,

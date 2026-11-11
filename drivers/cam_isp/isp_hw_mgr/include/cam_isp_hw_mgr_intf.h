@@ -36,7 +36,11 @@
 #define CAM_TFE_CTX_MAX      4
 
 /* maximum context numbers for IFE */
-#define CAM_IFE_CTX_MAX      16
+#define CAM_IFE_CTX_MAX      24
+
+#if CAM_IFE_CTX_MAX > CAM_CTX_MAX
+#error "CAM_IFE_CTX_MAX must be <= CAM_CTX_MAX"
+#endif
 
 /* Appliacble vote paths for dual ife, based on no. of UAPI definitions */
 #define CAM_ISP_MAX_PER_PATH_VOTES 40
@@ -530,6 +534,7 @@ enum cam_isp_hw_mgr_command {
 	CAM_ISP_HW_MGR_GET_ACTIVE_HW_CTX_CNT,
 	CAM_ISP_HW_MGR_UPDATE_FLUSH_IN_PROGRESS,
 	CAM_ISP_HW_MGR_GET_HW_CTX,
+	CAM_ISP_HW_MGR_GET_CID_FOR_VC_DT,
 	CAM_ISP_HW_MGR_CMD_MAX,
 };
 
@@ -598,6 +603,7 @@ struct cam_isp_hw_per_req_info {
  * @hw_ctx_cnt:            count of active ife ctxs
  * @stream_grp_cfg_index:  index of sensor group stream configuration
  * @out_port_id:           out resource id
+ * @cid_for_vc_dt:         VC/DT to look up and the CID CSID programmed for it
  * @ptr:                   void pointer out param
  */
 struct cam_isp_hw_cmd_args {
@@ -627,6 +633,12 @@ struct cam_isp_hw_cmd_args {
 		} default_cfg_params;
 		struct cam_isp_hw_drv_info    drv_info;
 		uint32_t                      out_port_id;
+		struct {
+			uint32_t                  vc;
+			uint32_t                  dt;
+			uint32_t                  cid;
+			bool                      cid_valid;
+		} cid_for_vc_dt;
 		void                         *ptr;
 	} u;
 	struct timespec64 cdm_done_ts;

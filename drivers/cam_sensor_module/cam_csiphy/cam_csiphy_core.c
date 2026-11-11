@@ -640,6 +640,7 @@ void cam_csiphy_query_cap(struct csiphy_device *csiphy_dev,
 	csiphy_cap->slot_info = soc_info->index;
 	csiphy_cap->version = csiphy_dev->hw_version;
 	csiphy_cap->clk_lane = csiphy_dev->clk_lane;
+	csiphy_cap->reserved = csiphy_dev->is_aggregator_rx;
 }
 
 int cam_csiphy_dump_status_reg(struct csiphy_device *csiphy_dev)
@@ -1733,6 +1734,35 @@ static int cam_csiphy_program_secure_mode(struct csiphy_device *csiphy_dev,
 	bool protect, int32_t offset, bool is_shutdown)
 {
 	int rc = 0;
+	int32_t orig_offset = offset;
+
+	/*
+	 * Sessions on an aggregator RX PHY share the PHY, so secure mode is
+	 * configured only by the first session and removed by the last one.
+	 */
+	if (csiphy_dev->is_aggregator_rx) {
+		if (protect) {
+			if (csiphy_dev->agg_secure_active) {
+				CAM_DBG(CAM_CSIPHY,
+					"PHY[%u] secure mode already configured by slot %d",
+					csiphy_dev->soc_info.index, csiphy_dev->agg_secure_slot);
+				return 0;
+			}
+		} else {
+			if (!csiphy_dev->agg_secure_active)
+				return 0;
+
+			if (!is_shutdown && csiphy_dev->start_dev_count) {
+				CAM_DBG(CAM_CSIPHY,
+					"PHY[%u] still in use by %u sessions, keep secure mode",
+					csiphy_dev->soc_info.index, csiphy_dev->start_dev_count);
+				return 0;
+			}
+
+			/* Use the info the secure mode was configured with */
+			offset = csiphy_dev->agg_secure_slot;
+		}
+	}
 
 	if (csiphy_dev->domain_id_security) {
 		if (!csiphy_dev->csiphy_info[offset].secure_info_updated) {
@@ -1758,6 +1788,11 @@ static int cam_csiphy_program_secure_mode(struct csiphy_device *csiphy_dev,
 
 		if (!protect)
 			csiphy_dev->csiphy_info[offset].secure_info_updated = false;
+	}
+
+	if (csiphy_dev->is_aggregator_rx && !rc) {
+		csiphy_dev->agg_secure_active = protect;
+		csiphy_dev->agg_secure_slot = protect ? orig_offset : -1;
 	}
 
 	return rc;
@@ -1931,7 +1966,7 @@ void cam_csiphy_shutdown(struct csiphy_device *csiphy_dev)
 		for (i = 0; i < csiphy_dev->acquire_count; i++) {
 			param = &csiphy_dev->csiphy_info[i];
 
-			if (param->secure_mode)
+			if (param->secure_mode || csiphy_dev->agg_secure_active)
 				cam_csiphy_program_secure_mode(csiphy_dev,
 					CAM_SECURE_MODE_NON_SECURE, i, true);
 
@@ -2837,7 +2872,7 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 			goto release_mutex;
 		}
 
-		if (param->secure_mode)
+		if (param->secure_mode || csiphy_dev->agg_secure_active)
 			cam_csiphy_program_secure_mode(csiphy_dev, CAM_SECURE_MODE_NON_SECURE,
 				offset, false);
 
@@ -2906,7 +2941,8 @@ int32_t cam_csiphy_core_cfg(void *phy_dev,
 			goto release_mutex;
 		}
 
-		if (csiphy_dev->csiphy_info[offset].secure_mode)
+		if (csiphy_dev->csiphy_info[offset].secure_mode ||
+			csiphy_dev->agg_secure_active)
 			cam_csiphy_program_secure_mode(
 				csiphy_dev,
 				CAM_SECURE_MODE_NON_SECURE, offset, false);

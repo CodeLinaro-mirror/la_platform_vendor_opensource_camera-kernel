@@ -49,6 +49,9 @@ int msm_camera_pinctrl_init
 
 int32_t cam_sensor_util_get_current_qtimer_ns(uint64_t *qtime_ns);
 
+int cam_sensor_util_remap_timer_to_gpioq_mask(
+	enum msm_camera_power_seq_type seq_type);
+
 int32_t cam_sensor_util_write_qtimer_to_io_buffer(
 	uint64_t qtime_ns, struct cam_buf_io_cfg *io_cfg);
 
@@ -169,5 +172,31 @@ int cam_sensor_util_add_read_buf_to_list(struct list_head *read_buf_list,
 	int32_t read_buffer_handle);
 
 void cam_sensor_util_release_read_buf(struct list_head *read_buf_list);
+
+#define MAX_GPIO_INDEX 5
+
+/**
+ * cam_sensor_util_get_gpio_index - Map a GPIO number to its CCI hardware index
+ * @gpio_number: GPIO number to look up
+ *
+ * Maps physical GPIO numbers (109, 110, 111, 163, 164) to their
+ * corresponding CCI hardware indices (0-4).
+ *
+ * Returns: Hardware index on success, -EINVAL if GPIO number not found
+ */
+int cam_sensor_util_get_gpio_index(int64_t gpio_number);
+
+/**
+ * cam_sensor_util_validate_pulse_durations - Validate GPIO pulse widths against frame time
+ * @schema:        Pointer to GPIO timing schema; event_count is used internally
+ * @frame_time_us: Frame time limit in microseconds
+ *
+ * All delay accumulation is done in nanoseconds; frame_time_us is converted
+ * to ns for comparison.
+ *
+ * Returns: 0 on success, negative error code on failure
+ */
+int cam_sensor_util_validate_pulse_durations(struct cci_gpio_timing_schema *schema,
+	uint64_t frame_time_us);
 
 #endif /* _CAM_SENSOR_UTIL_H_ */

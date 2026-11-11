@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2012-2015, 2017-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef _CAM_CCI_HWREG_
@@ -76,6 +76,35 @@
 #define CCI_I2C_M1_RD_THRESHOLD_ADDR                                0x00000220
 #define CCI_I2C_RD_THRESHOLD_VALUE                                        0x30
 #define CCI_IRQ_GLOBAL_CLEAR_CMD_ADDR                               0x00000c00
+/*CCI Timer configuration */
+#define CCI_GPIO_EXECUTE_WC_ADDR                                        0x0700
+#define CCI_GPIO_WORD_COUNT_ADDR                                        0x0704
+#define CCI_GPIO_CUR_CMD_ADDR                                           0x0708
+#define CCI_GPIO_REPORT_STATUS_ADDR                                     0x070c
+#define CCI_GPIO_LOAD_ADDR                                              0x0710
+#define CCI_GPIO_REPORT_STATUS_1_ADDR                                   0x0714
+#define CCI_GPIO_CPAS_MUX_EN                                              0x50
+#define CCI_GPIO_HALT_REQ_SHIFT                                              2
+#define CCI_CPAS_GPIO_SECOND_LEVEL_MUX_SHIFT_TIMER_0_4                      10
+#define CCI_CPAS_GPIO_SECOND_LEVEL_MUX_SHIFT_TIMER_5_9                      14
+
+/* CPAS-top mux select: routes a CSID/IFE-lite line counter into a given
+ * sync timer's WAIT_SYNC comparator input. Separate from CCI_GPIO_CPAS_MUX_EN
+ * above, which only selects GPIO *output* routing.
+ */
+#define CPAS_TOP_CCI_0_MUX_EN_ADDR                                      0x0054
+#define CPAS_TOP_CCI_1_MUX_EN_ADDR                                      0x0058
+#define CPAS_SYNC_TIMER_MUX_SEL(sync_timer, csid) \
+	((csid & 0x7) << (sync_timer * 8))
+
+enum sync_mux_selection {
+	CSID_0 = 0x0,
+	CSID_1 = 0x1,
+	IFE_LITE_0 = 0x2,
+	IFE_LITE_1 = 0x3,
+	CSID_2 = 0x4,
+	MAX_COMBINATION
+};
 
 #define DEBUG_TOP_REG_START                                                0x0
 #define DEBUG_TOP_REG_COUNT                                                 14

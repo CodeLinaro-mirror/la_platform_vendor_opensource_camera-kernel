@@ -195,10 +195,17 @@ static int cam_isp_update_dual_config(
 		goto put_ref;
 	}
 
+	size_t stripe_total;
+
 	dual_config = (struct cam_isp_dual_config *)cpu_addr_local;
-	if ((dual_config->num_ports *
-		sizeof(struct cam_isp_dual_stripe_config)) >
-		(remain_len - offsetof(struct cam_isp_dual_config, stripes))) {
+	if (packet_size < offsetof(struct cam_isp_dual_config, stripes) ||
+		check_mul_overflow(
+			(size_t)dual_config->num_ports,
+			(size_t)(CAM_ISP_HW_SPLIT_MAX * CAM_PACKET_MAX_PLANES *
+			sizeof(struct cam_isp_dual_stripe_config)),
+			&stripe_total) ||
+		(stripe_total >
+			(packet_size - offsetof(struct cam_isp_dual_config, stripes)))) {
 		CAM_ERR(CAM_ISP, "not enough buffer for all the dual configs");
 		rc = -EINVAL;
 		goto end;
@@ -767,9 +774,10 @@ static int cam_isp_get_outport_res_id(
 
 	prepare_hw_data = (struct cam_isp_prepare_hw_update_data  *)
 			prepare->priv;
-
-	if ((io_cfg->resource_type >= CAM_ISP_IFE_OUT_RES_VIRTUAL_RDI0 &&
-		io_cfg->resource_type <= CAM_ISP_IFE_OUT_RES_VIRTUAL_RDI4) &&
+	if (((io_cfg->resource_type >= CAM_ISP_IFE_OUT_RES_RDI_0 &&
+		io_cfg->resource_type <= CAM_ISP_IFE_OUT_RES_RDI_3) ||
+		(io_cfg->resource_type >= CAM_ISP_IFE_OUT_RES_VIRTUAL_RDI0 &&
+		io_cfg->resource_type <= CAM_ISP_IFE_OUT_RES_VIRTUAL_RDI4)) &&
 		prepare_hw_data->per_port_enable) {
 		if (prepare_hw_data->virtual_rdi_mapping_cb) {
 			out_port = prepare_hw_data->virtual_rdi_mapping_cb(priv,
