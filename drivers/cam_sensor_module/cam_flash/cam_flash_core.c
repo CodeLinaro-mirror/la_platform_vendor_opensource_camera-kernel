@@ -1552,11 +1552,9 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 			(fctrl->flash_state == CAM_FLASH_STATE_CONFIG)) {
 			fctrl->flash_state = CAM_FLASH_STATE_CONFIG;
 			rc = fctrl->func_tbl.apply_setting(fctrl, csl_req_id);
-			if (rc) {
+			if (rc)
 				CAM_ERR(CAM_FLASH, "cannot apply fire settings rc = %d", rc);
-				return rc;
-			}
-			return rc;
+			goto end;
 		}
 		break;
 	}
@@ -1591,14 +1589,14 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 		if (rc) {
 			CAM_ERR(CAM_FLASH,
 			"Failed in parsing i2c packets");
-			return rc;
+			goto end;
 		}
 
 		/* Apply the settings immediately as it is an EPR Req*/
 		rc = fctrl->func_tbl.apply_setting(fctrl, csl_req_id);
 		if (rc)
 			CAM_ERR(CAM_FLASH, "cannot apply init fire cmd rc = %d", rc);
-		return rc;
+		goto end;
 	}
 	case CAM_FLASH_PACKET_OPCODE_NON_REALTIME_SET_OPS: {
 		offset = (uint32_t *)((uint8_t *)&csl_packet->payload_flex +
@@ -1659,7 +1657,7 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 	}
 	case CAM_FLASH_PACKET_OPCODE_STREAM_OFF: {
 		if (fctrl->streamoff_count > 0)
-			return rc;
+			goto end;
 
 		CAM_DBG(CAM_FLASH, "Received Stream off Settings");
 		i2c_data = &(fctrl->i2c_data);
@@ -1676,7 +1674,7 @@ int cam_flash_i2c_pkt_parser(struct cam_flash_ctrl *fctrl, void *arg)
 		if (rc) {
 			CAM_ERR(CAM_FLASH,
 			"Failed in parsing i2c Stream off packets");
-			return rc;
+			goto end;
 		}
 		break;
 	}
