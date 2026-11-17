@@ -5647,7 +5647,7 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 				"Invalid blob size: %u expected %zu, num_rdi: %u, bw_cfg size: %zu, bw_vote size: %zu, ctx_idx: %u",
 				blob_size, bw_config_size, bw_config_u->num_rdi,
 				sizeof(struct cam_isp_bw_config),
-				sizeof(struct cam_isp_bw_vote), ife_mgr_ctx->ctx_index);
+				sizeof(struct cam_isp_bw_vote), ife_ctx->ctx_index);
 			return -EINVAL;
 		}
 
@@ -5723,7 +5723,7 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 				"Invalid blob size: %u expected %zu, num_paths: %u, bw_cfg_v2 size: %zu, per_path_vote size: %zu, ctx_idx: %u",
 				blob_size, bw_config_size, bw_config_u->num_paths,
 				sizeof(struct cam_isp_bw_config_v2),
-				sizeof(struct cam_axi_per_path_bw_vote), ife_mgr_ctx->ctx_index);
+				sizeof(struct cam_axi_per_path_bw_vote), ife_ctx->ctx_index);
 			return -EINVAL;
 		}
 
