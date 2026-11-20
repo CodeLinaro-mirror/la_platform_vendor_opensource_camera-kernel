@@ -486,6 +486,7 @@ int ais_vfe_init_hw(void *hw_priv, void *init_hw_args, uint32_t arg_size)
 
 	soc_info = &vfe_hw->soc_info;
 	core_info = (struct ais_vfe_hw_core_info *)vfe_hw->core_info;
+	CAM_INFO(CAM_ISP, "VFE:%d INIT Enter", core_info->vfe_idx);
 
 	/* Turn ON Regulators, Clocks and other SOC resources */
 	rc = ais_vfe_enable_soc_resources(soc_info);
@@ -509,6 +510,8 @@ int ais_vfe_init_hw(void *hw_priv, void *init_hw_args, uint32_t arg_size)
 		CAM_ERR(CAM_ISP, "Reset Failed rc=%d", rc);
 		goto disable_soc;
 	}
+	CAM_INFO(CAM_ISP, "VFE:%d INIT Exit rc %d",
+		core_info->vfe_idx, rc);
 
 	vfe_hw->hw_state = CAM_HW_STATE_POWER_UP;
 	return rc;
@@ -519,6 +522,8 @@ decrement_open_cnt:
 	mutex_lock(&vfe_hw->hw_mutex);
 	vfe_hw->open_count--;
 	mutex_unlock(&vfe_hw->hw_mutex);
+	CAM_INFO(CAM_ISP, "VFE:%d INIT Exit rc %d",
+		core_info->vfe_idx, rc);
 	return rc;
 }
 
@@ -553,7 +558,7 @@ int ais_vfe_deinit_hw(void *hw_priv, void *deinit_hw_args, uint32_t arg_size)
 
 	soc_info = &vfe_hw->soc_info;
 	core_info = (struct ais_vfe_hw_core_info *)vfe_hw->core_info;
-
+	CAM_INFO(CAM_ISP, "VFE:%d DEINIT Enter", core_info->vfe_idx);
 	rc = ais_vfe_bus_hw_deinit(core_info);
 	if (rc)
 		CAM_ERR(CAM_ISP, "Bus HW deinit Failed rc=%d", rc);
@@ -569,6 +574,8 @@ int ais_vfe_deinit_hw(void *hw_priv, void *deinit_hw_args, uint32_t arg_size)
 	vfe_hw->hw_state = CAM_HW_STATE_POWER_DOWN;
 
 	CAM_DBG(CAM_ISP, "Exit");
+	CAM_INFO(CAM_ISP, "VFE:%d DEINIT Exit rc %d",
+		core_info->vfe_idx, rc);
 	return rc;
 }
 
@@ -634,7 +641,8 @@ int ais_vfe_reserve(void *hw_priv, void *reserve_args, uint32_t arg_size)
 	bus_hw_info = core_info->vfe_hw_info->bus_hw_info;
 	client_regs = &bus_hw_info->bus_client_reg[rdi_cfg->path];
 
-	CAM_DBG(CAM_ISP, "Config RDI%d", rdi_cfg->path);
+	CAM_INFO(CAM_ISP, "VFE:%d RESERVE Enter path %d",
+		core_info->vfe_idx, rdi_cfg->path);
 
 	mutex_lock(&vfe_hw->hw_mutex);
 
@@ -676,6 +684,8 @@ int ais_vfe_reserve(void *hw_priv, void *reserve_args, uint32_t arg_size)
 
 EXIT:
 	mutex_unlock(&vfe_hw->hw_mutex);
+	CAM_INFO(CAM_ISP, "VFE:%d RESERVE Exit path %d rc %d",
+		core_info->vfe_idx, rdi_cfg->path, rc);
 
 	return rc;
 }
@@ -706,6 +716,8 @@ int ais_vfe_release(void *hw_priv, void *release_args, uint32_t arg_size)
 	core_info = (struct ais_vfe_hw_core_info *)vfe_hw->core_info;
 	rdi_path = &core_info->rdi_out[deinit_cmd->path];
 
+	CAM_INFO(CAM_ISP, "VFE:%d RELEASE Enter path %d",
+		core_info->vfe_idx, deinit_cmd->path);
 	mutex_lock(&vfe_hw->hw_mutex);
 
 	if (rdi_path->state < AIS_ISP_RESOURCE_STATE_INIT_HW) {
@@ -720,6 +732,8 @@ int ais_vfe_release(void *hw_priv, void *release_args, uint32_t arg_size)
 
 EXIT:
 	mutex_unlock(&vfe_hw->hw_mutex);
+	CAM_INFO(CAM_ISP, "VFE:%d RELEASE Exit path %d rc %d",
+		core_info->vfe_idx, deinit_cmd->path, rc);
 
 	return rc;
 }
@@ -761,6 +775,8 @@ int ais_vfe_start(void *hw_priv, void *start_args, uint32_t arg_size)
 	top_irq_regs = top_irq_reg_info->irq_reg_set;
 	client_regs = &bus_hw_info->bus_client_reg[start_cmd->path];
 
+	CAM_INFO(CAM_ISP, "VFE:%d START Enter path %d",
+		core_info->vfe_idx, start_cmd->path);
 	mutex_lock(&vfe_hw->hw_mutex);
 
 	if (rdi_path->state != AIS_ISP_RESOURCE_STATE_INIT_HW) {
@@ -791,6 +807,8 @@ int ais_vfe_start(void *hw_priv, void *start_args, uint32_t arg_size)
 
 EXIT:
 	mutex_unlock(&vfe_hw->hw_mutex);
+	CAM_INFO(CAM_ISP, "VFE:%d START Exit path %d rc %d",
+		core_info->vfe_idx, start_cmd->path, rc);
 
 	return rc;
 }
@@ -828,6 +846,8 @@ int ais_vfe_stop(void *hw_priv, void *stop_args, uint32_t arg_size)
 	bus_hw_irq_regs = bus_hw_info->common_reg.irq_reg_info.irq_reg_set;
 	client_regs = &bus_hw_info->bus_client_reg[stop_cmd->path];
 
+	CAM_INFO(CAM_ISP, "VFE:%d STOP Enter path %d",
+		core_info->vfe_idx, stop_cmd->path);
 	mutex_lock(&vfe_hw->hw_mutex);
 
 	if (rdi_path->state != AIS_ISP_RESOURCE_STATE_STREAMING &&
@@ -888,6 +908,8 @@ _reset_skip:
 
 EXIT:
 	mutex_unlock(&vfe_hw->hw_mutex);
+	CAM_INFO(CAM_ISP, "VFE:%d STOP Exit path %d rc %d",
+		core_info->vfe_idx, stop_cmd->path, rc);
 
 	return rc;
 }

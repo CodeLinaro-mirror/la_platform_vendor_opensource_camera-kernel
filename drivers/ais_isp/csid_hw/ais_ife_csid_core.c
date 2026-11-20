@@ -1235,6 +1235,9 @@ static int ais_ife_csid_reserve(void *hw_priv,
 	csid_reg = csid_hw->csid_info->csid_reg;
 	soc_info = &csid_hw->hw_info->soc_info;
 
+	CAM_INFO(CAM_ISP, "CSID:%d RESERVE Enter path %d",
+		csid_hw->hw_intf->hw_idx, rdi_cfg->path);
+
 	mutex_lock(&csid_hw->hw_info->hw_mutex);
 	if (rdi_cfg->path >= AIS_IFE_CSID_RDI_MAX) {
 		CAM_ERR(CAM_ISP, "CSID:%d Invalid RDI%d",
@@ -1296,6 +1299,8 @@ disable_csi2:
 		ais_ife_csid_disable_csi2(csid_hw);
 end:
 	mutex_unlock(&csid_hw->hw_info->hw_mutex);
+	CAM_INFO(CAM_ISP, "CSID:%d RESERVE Exit path %d rc %d",
+		csid_hw->hw_intf->hw_idx, rdi_cfg->path, rc);
 
 	return rc;
 }
@@ -1318,6 +1323,9 @@ static int ais_ife_csid_release(void *hw_priv,
 	rdi_deinit = (struct ais_ife_rdi_deinit_args *)release_args;
 	csid_hw_info = (struct cam_hw_info  *)hw_priv;
 	csid_hw = (struct ais_ife_csid_hw   *)csid_hw_info->core_info;
+
+	CAM_INFO(CAM_ISP, "CSID:%d RELEASE Enter path %d",
+		csid_hw->hw_intf->hw_idx, rdi_deinit->path);
 
 	mutex_lock(&csid_hw->hw_info->hw_mutex);
 	if (rdi_deinit->path >= AIS_IFE_CSID_RDI_MAX) {
@@ -1348,6 +1356,8 @@ static int ais_ife_csid_release(void *hw_priv,
 
 end:
 	mutex_unlock(&csid_hw->hw_info->hw_mutex);
+	CAM_INFO(CAM_ISP, "CSID:%d RELEASE Exit path %d rc %d",
+		csid_hw->hw_intf->hw_idx, rdi_deinit->path, rc);
 
 	return rc;
 }
@@ -1367,6 +1377,7 @@ static int ais_ife_csid_init_hw(void *hw_priv,
 
 	csid_hw_info = (struct cam_hw_info  *)hw_priv;
 	csid_hw = (struct ais_ife_csid_hw   *)csid_hw_info->core_info;
+	CAM_INFO(CAM_ISP, "CSID:%d INIT Enter", csid_hw->hw_intf->hw_idx);
 
 	mutex_lock(&csid_hw->hw_info->hw_mutex);
 
@@ -1376,7 +1387,7 @@ static int ais_ife_csid_init_hw(void *hw_priv,
 	mutex_unlock(&csid_hw->hw_info->hw_mutex);
 
 	CAM_DBG(CAM_ISP, "Exit (%d)", rc);
-
+	CAM_INFO(CAM_ISP, "CSID:%d INIT Exit rc %d", csid_hw->hw_intf->hw_idx, rc);
 	return rc;
 }
 
@@ -1399,7 +1410,7 @@ static int ais_ife_csid_deinit_hw(void *hw_priv,
 	csid_hw_info = (struct cam_hw_info  *)hw_priv;
 	csid_hw = (struct ais_ife_csid_hw   *)csid_hw_info->core_info;
 	deinit = (struct ais_ife_rdi_deinit_args *)deinit_args;
-
+	CAM_INFO(CAM_ISP, "CSID:%d DEINIT Enter", csid_hw->hw_intf->hw_idx);
 	mutex_lock(&csid_hw->hw_info->hw_mutex);
 
 	ais_ife_csid_path_reset(csid_hw, deinit->path);
@@ -1411,6 +1422,7 @@ static int ais_ife_csid_deinit_hw(void *hw_priv,
 	mutex_unlock(&csid_hw->hw_info->hw_mutex);
 
 	CAM_DBG(CAM_ISP, "Exit");
+	CAM_INFO(CAM_ISP, "CSID:%d DEINIT Exit rc %d", csid_hw->hw_intf->hw_idx, rc);
 	return rc;
 }
 
@@ -1434,6 +1446,9 @@ static int ais_ife_csid_start(void *hw_priv, void *start_args,
 	csid_reg = csid_hw->csid_info->csid_reg;
 	start_cmd = (struct ais_ife_rdi_start_args *)start_args;
 
+	CAM_INFO(CAM_ISP, "CSID:%d START Enter path %d",
+		csid_hw->hw_intf->hw_idx, start_cmd->path);
+
 	if (start_cmd->path >= csid_reg->cmn_reg->num_rdis ||
 		!csid_reg->rdi_reg[start_cmd->path]) {
 		CAM_ERR(CAM_ISP, "CSID:%d RDI:%d is not supported on HW",
@@ -1453,6 +1468,8 @@ static int ais_ife_csid_start(void *hw_priv, void *start_args,
 	rc = ais_ife_csid_enable_rdi_path(csid_hw, start_cmd);
 
 end:
+	CAM_INFO(CAM_ISP, "CSID:%d START Exit path %d rc %d",
+		csid_hw->hw_intf->hw_idx, start_cmd->path, rc);
 	return rc;
 }
 
@@ -1478,6 +1495,9 @@ static int ais_ife_csid_stop(void *hw_priv,
 	csid_reg = csid_hw->csid_info->csid_reg;
 	stop_cmd = (struct ais_ife_rdi_stop_args  *) stop_args;
 	soc_info = &csid_hw->hw_info->soc_info;
+
+	CAM_INFO(CAM_ISP, "CSID:%d STOP Enter path %d",
+		csid_hw->hw_intf->hw_idx, stop_cmd->path);
 
 	if (stop_cmd->path >= csid_reg->cmn_reg->num_rdis ||
 		!csid_reg->rdi_reg[stop_cmd->path]) {
@@ -1509,7 +1529,8 @@ static int ais_ife_csid_stop(void *hw_priv,
 	}
 
 end:
-	CAM_DBG(CAM_ISP,  "Exit (%d)", rc);
+	CAM_INFO(CAM_ISP, "CSID:%d STOP Exit path %d rc %d",
+		csid_hw->hw_intf->hw_idx, stop_cmd->path, rc);
 
 	return rc;
 

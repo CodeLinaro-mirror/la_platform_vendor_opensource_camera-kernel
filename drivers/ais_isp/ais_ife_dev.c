@@ -168,6 +168,9 @@ static int ais_ife_cmd_reserve(struct ais_ife_dev *p_ife_dev,
 	vfe_drv = p_ife_dev->p_vfe_drv;
 	rdi_deinit.path = rdi_init->path;
 
+	CAM_INFO(CAM_ISP, "IFE%d cmd_reserve Enter path %d",
+		p_ife_dev->hw_idx, rdi_init->path);
+
 	rc = csid_drv->hw_ops.init(
 		csid_drv->hw_priv, rdi_init, cmd_size);
 	if (rc)
@@ -188,6 +191,9 @@ static int ais_ife_cmd_reserve(struct ais_ife_dev *p_ife_dev,
 	if (rc)
 		goto fail_vfe_reserve;
 
+	CAM_INFO(CAM_ISP, "IFE%d cmd_reserve Exit path %d rc %d",
+		p_ife_dev->hw_idx, rdi_init->path, rc);
+
 	return rc;
 
 fail_vfe_reserve:
@@ -200,6 +206,8 @@ fail_vfe_init:
 	csid_drv->hw_ops.deinit(
 		csid_drv->hw_priv, &rdi_deinit, sizeof(rdi_deinit));
 fail_csid_init:
+	CAM_INFO(CAM_ISP, "IFE%d cmd_reserve Exit fail rc %d",
+		p_ife_dev->hw_idx, rc);
 	return rc;
 }
 
@@ -214,6 +222,9 @@ static int ais_ife_cmd_release(struct ais_ife_dev *p_ife_dev,
 
 	csid_drv = p_ife_dev->p_csid_drv;
 	vfe_drv = p_ife_dev->p_vfe_drv;
+
+	CAM_INFO(CAM_ISP, "IFE%d cmd_release Enter path %d",
+		p_ife_dev->hw_idx, rdi_deinit->path);
 
 	rc = csid_drv->hw_ops.release(
 		csid_drv->hw_priv, rdi_deinit, cmd_size);
@@ -232,6 +243,9 @@ static int ais_ife_cmd_release(struct ais_ife_dev *p_ife_dev,
 		vfe_drv->hw_priv, rdi_deinit, cmd_size);
 	if (!rc)
 		rc = tmp;
+
+	CAM_INFO(CAM_ISP, "IFE%d cmd_release Exit path %d rc %d",
+		p_ife_dev->hw_idx, rdi_deinit->path, rc);
 
 	return rc;
 }
@@ -502,6 +516,8 @@ static int ais_ife_subdev_open(struct v4l2_subdev *sd,
 
 	mutex_lock(&p_ife_dev->mutex);
 	p_ife_dev->open_cnt++;
+	CAM_INFO(CAM_ISP, "IFE%d open, open_cnt %d",
+		p_ife_dev->hw_idx, p_ife_dev->open_cnt);
 	mutex_unlock(&p_ife_dev->mutex);
 
 	return 0;
