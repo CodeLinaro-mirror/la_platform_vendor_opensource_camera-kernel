@@ -1592,10 +1592,12 @@ static void cam_cci_write_async_helper(struct work_struct *work)
 	master = write_async->c_ctrl.cci_info->cci_i2c_master;
 	cci_master_info = &cci_dev->cci_master_info[master];
 
+	mutex_lock(&cci_master_info->master_mutex);
 	mutex_lock(&cci_master_info->mutex_q[write_async->queue]);
 	rc = cam_cci_i2c_write(&(cci_dev->v4l2_dev_str.sd),
 		&write_async->c_ctrl, write_async->queue, write_async->sync_en);
 	mutex_unlock(&cci_master_info->mutex_q[write_async->queue]);
+	mutex_unlock(&cci_master_info->master_mutex);
 	if (rc < 0)
 		CAM_ERR(CAM_CCI, "CCI%d_I2C_M%d_Q%d Failed rc: %d",
 		cci_dev->soc_info.index, master, write_async->queue, rc);
@@ -1966,9 +1968,11 @@ int32_t cam_cci_core_cfg(struct v4l2_subdev *sd,
 		CAM_ERR(CAM_CCI, "INVALID MASTER: %d", master);
 		return -EINVAL;
 	}
+	mutex_lock(&cci_dev->cci_master_info[master].master_mutex);
 
 	if ((cci_dev->cci_master_info[master].status < 0) && (cci_ctrl->cmd != MSM_CCI_RELEASE)) {
 		CAM_WARN(CAM_CCI, "CCI hardware is resetting");
+		mutex_unlock(&cci_dev->cci_master_info[master].master_mutex);
 		return -EAGAIN;
 	}
 	cci_dev->is_probing = false;
@@ -2016,6 +2020,7 @@ int32_t cam_cci_core_cfg(struct v4l2_subdev *sd,
 	}
 
 	cci_ctrl->status = rc;
+	mutex_unlock(&cci_dev->cci_master_info[master].master_mutex);
 
 	return rc;
 }

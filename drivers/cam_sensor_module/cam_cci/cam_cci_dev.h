@@ -130,6 +130,7 @@ struct cam_cci_master_info {
 	uint8_t q_lock[NUM_QUEUES];
 	uint8_t reset_pending;
 	struct mutex mutex;
+	struct mutex master_mutex;
 	struct completion reset_complete;
 	struct completion rd_done;
 	struct completion th_complete;
