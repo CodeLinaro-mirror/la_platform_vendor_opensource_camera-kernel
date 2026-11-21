@@ -32,7 +32,6 @@
 
 #define CAM_TFE_HW_CONFIG_TIMEOUT 60
 #define CAM_TFE_HW_CONFIG_WAIT_MAX_TRY  3
-#define CAM_TFE_CSID_DISCARD_INIT_FRAMES_MAX 15
 
 #define TZ_SVC_SMMU_PROGRAM 0x15
 #define TZ_SAFE_SYSCALL_ID  0x3
@@ -4020,61 +4019,6 @@ static int cam_isp_tfe_blob_clock_update(
 	return rc;
 }
 
-static int cam_isp_tfe_blob_csid_discard_init_frame_update(
-	struct cam_isp_generic_blob_info	*blob_info,
-	struct cam_isp_tfe_discard_initial_frames *discard_config,
-	struct cam_hw_prepare_update_args	*prepare)
-{
-	struct cam_tfe_hw_mgr_ctx					*ctx = NULL;
-	struct cam_hw_intf							*hw_intf;
-	struct cam_isp_hw_mgr_res					*hw_mgr_res;
-	struct cam_isp_resource_node				*res;
-	struct cam_tfe_csid_discard_init_frame_args discard_args;
-	int rc = 0;
-
-	ctx = prepare->ctxt_to_hw_map;
-	discard_args.num_frames = discard_config->num_frames;
-
-	if (discard_args.num_frames == 0 ||
-		discard_args.num_frames > CAM_TFE_CSID_DISCARD_INIT_FRAMES_MAX) {
-		CAM_ERR(CAM_ISP, "Invalid num of frames %d CSID[%u], max allowed: %d",
-			discard_args.num_frames, blob_info->base_info->idx,
-			CAM_TFE_CSID_DISCARD_INIT_FRAMES_MAX);
-		return -EINVAL;
-	}
-
-	CAM_DBG(CAM_ISP, "Num of frames to be dropped is %d on CSID[%u]",
-	discard_args.num_frames, blob_info->base_info->idx);
-
-	list_for_each_entry(hw_mgr_res, &ctx->res_list_tfe_csid, list) {
-		for(int i = 0; i < CAM_ISP_HW_SPLIT_MAX; i++) {
-			if(!hw_mgr_res->hw_res[i])
-				continue;
-
-			hw_intf = hw_mgr_res->hw_res[i]->hw_intf;
-			res = hw_mgr_res->hw_res[i];
-			if(!(hw_intf && hw_intf->hw_ops.process_cmd))
-				continue;
-
-			if(hw_intf->hw_idx != blob_info->base_info->idx)
-				continue;
-
-			discard_args.res = res;
-			rc = hw_intf->hw_ops.process_cmd(hw_intf->hw_priv,
-			CAM_ISP_HW_CMD_CSID_DISCARD_INIT_FRAMES,
-			&discard_args,
-			sizeof(struct cam_tfe_csid_discard_init_frame_args));
-			if (rc) {
-				CAM_ERR(CAM_ISP,
-					"Failed to update discard frame cfg for res: %d on CSID[%u]",
-					res->res_id, blob_info->base_info->idx);
-			}
-		}
-	}
-
-	return rc;
-}
-
 static int cam_isp_tfe_packet_generic_blob_handler(void *user_data,
 	uint32_t blob_type, uint32_t blob_size, uint8_t *blob_data)
 {
@@ -4271,25 +4215,6 @@ static int cam_isp_tfe_packet_generic_blob_handler(void *user_data,
 			clock_config, prepare);
 		if (rc)
 			CAM_ERR(CAM_ISP, "Clock Update Failed");
-	}
-		break;
-	case CAM_ISP_TFE_GENERIC_BLOB_TYPE_DISCARD_INITIAL_FRAMES: {
-		struct cam_isp_tfe_discard_initial_frames *discard_config;
-
-		if(blob_size < sizeof(struct cam_isp_tfe_discard_initial_frames)) {
-			CAM_ERR(CAM_ISP,
-				"Invalid discard frames blob size %u expected %lu",
-				blob_size, sizeof(struct cam_isp_tfe_discard_initial_frames));
-			return -EINVAL;
-		}
-
-		discard_config = (struct cam_isp_tfe_discard_initial_frames *)blob_data;
-
-		rc = cam_isp_tfe_blob_csid_discard_init_frame_update(
-			blob_info, discard_config, prepare);
-		if(rc)
-			CAM_ERR(CAM_ISP, "Discard init frames update failed rc %d req %lld",
-				rc, prepare->packet->header.request_id);
 	}
 		break;
 	default:

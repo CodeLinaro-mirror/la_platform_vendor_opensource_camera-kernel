@@ -72,7 +72,6 @@
 #define CAM_ISP_TFE_GENERIC_BLOB_TYPE_CLOCK_CONFIG        1
 #define CAM_ISP_TFE_GENERIC_BLOB_TYPE_BW_CONFIG_V2        2
 #define CAM_ISP_TFE_GENERIC_BLOB_TYPE_CSID_CLOCK_CONFIG   3
-#define CAM_ISP_TFE_GENERIC_BLOB_TYPE_DISCARD_INITIAL_FRAMES 4
 
 /* DSP mode */
 #define CAM_ISP_TFE_DSP_MODE_NONE                   0
@@ -382,22 +381,6 @@ struct cam_isp_tfe_acquire_hw_info {
 	__u32                input_info_offset;
 	__u64                data;
 };
-
-/**
- * struct cam_isp_tfe_discard_initial_frames - Discard init frames
- *
- *   Some sensors require discarding the initial frames
- *   after the sensor is streamed on. The discard would be
- *   applied on all paths [IPP/PPP/RDIx] for the given
- *   pipeline.
- *
- * @num_frames              : Number of frames to be discarded
- * @version                 : Version field
- */
-struct cam_isp_tfe_discard_initial_frames {
-	__u32                    num_frames;
-	__u32                    version;
-} __attribute__((packed));
 
 #define CAM_TFE_ACQUIRE_COMMON_VER0         0x1000
 
