@@ -869,22 +869,6 @@ struct cam_isp_csid_epd_config {
 	__u32                      is_epd_supported;
 };
 
-/**
- * struct cam_isp_discard_initial_frames - Discard init frames
- *
- *   Some sensors require discarding the initial frames
- *   after the sensor is streamed on. The discard would be
- *   applied on all paths [IPP/PPP/RDIx] for the given
- *   pipeline.
- *
- * @num_frames              : Number of frames to be discarded
- * @discard_params          : Params for future use
- */
-struct cam_isp_discard_initial_frames {
-	__u32                    num_frames;
-	__u32                    discard_params[5];
-} __attribute__((packed));
-
 #define CAM_ISP_ACQUIRE_COMMON_VER0         0x1000
 
 #define CAM_ISP_ACQUIRE_COMMON_SIZE_VER0    0x0
