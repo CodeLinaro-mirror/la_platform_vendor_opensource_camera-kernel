@@ -1416,6 +1416,19 @@ static int cam_tfe_csid_enable_pxl_path(
 
 	CAM_DBG(CAM_ISP, "Enable IPP path");
 
+	/*
+	 * In dual TFE mode, the IPP pix path implicitly loses one frame
+	 * during master/slave sync. Subtract 1 from init_frame_drop so
+	 * that the total frames dropped (SW + implicit HW) equals the
+	 * N frames requested by UMD.
+	 */
+	if (path_data->usage_type == CAM_ISP_TFE_IN_RES_USAGE_DUAL) {
+		if (path_data->init_frame_drop <= 1)
+			path_data->init_frame_drop = 0;
+		else
+			path_data->init_frame_drop -= 1;
+	}
+
 	/* Set master or slave path */
 	if (path_data->sync_mode == CAM_ISP_HW_SYNC_MASTER)
 		/* Set halt mode as master */
@@ -1434,8 +1447,8 @@ static int cam_tfe_csid_enable_pxl_path(
 	 * Resume at frame boundary if Master or No Sync.
 	 * Slave will get resume command from Master.
 	 */
-	if (path_data->sync_mode == CAM_ISP_HW_SYNC_MASTER ||
-		path_data->sync_mode == CAM_ISP_HW_SYNC_NONE)
+	if ((path_data->sync_mode == CAM_ISP_HW_SYNC_MASTER ||
+		path_data->sync_mode == CAM_ISP_HW_SYNC_NONE) && !path_data->init_frame_drop)
 		val |= CAM_TFE_CSID_RESUME_AT_FRAME_BOUNDARY;
 
 	cam_io_w_mb(val, soc_info->reg_map[0].mem_base +
@@ -1450,7 +1463,15 @@ static int cam_tfe_csid_enable_pxl_path(
 		TFE_CSID_PATH_IPP_ERROR_CCIF_VIOLATION |
 		TFE_CSID_PATH_IPP_OVERFLOW_IRQ;
 
-	if (csid_hw->csid_debug & TFE_CSID_DEBUG_ENABLE_SOF_IRQ)
+	/*
+	 * Enable SOF IRQ if debug flag is set, or if init_frame_drop > 0
+	 * and path is not yet active. The SOF IRQ is needed to count down
+	 * init_frame_drop before issuing RESUME_AT_FRAME_BOUNDARY for IPP.
+	 * This applies to both single and dual TFE for any frameSkip > 0.
+	 */
+	if ((csid_hw->csid_debug & TFE_CSID_DEBUG_ENABLE_SOF_IRQ) ||
+		(path_data->init_frame_drop &&
+		!cam_tfe_csid_check_path_active(csid_hw)))
 		val |= TFE_CSID_PATH_INFO_INPUT_SOF;
 	if (csid_hw->csid_debug & TFE_CSID_DEBUG_ENABLE_EOF_IRQ)
 		val |= TFE_CSID_PATH_INFO_INPUT_EOF;
@@ -1588,6 +1609,9 @@ static int cam_tfe_csid_disable_pxl_path(
 		cam_io_w_mb(val, soc_info->reg_map[0].mem_base +
 			pxl_reg->csid_pxl_ctrl_addr);
 	}
+
+	path_data->init_frame_drop = 0;
+	path_data->res_sof_cnt     = 0;
 
 	return rc;
 }
@@ -1739,8 +1763,15 @@ static int cam_tfe_csid_enable_rdi_path(
 		return -EINVAL;
 	}
 
-	/*Drop one frame extra on RDI for dual TFE use case */
-	if (path_data->usage_type == CAM_ISP_TFE_IN_RES_USAGE_DUAL)
+	/*
+	 * In dual TFE mode, the RDI path has no implicit frame drop unlike
+	 * IPP. Keep init_frame_drop = N so RDI drops exactly N frames,
+	 * matching the total (SW + implicit HW) that IPP drops.
+	 * For N=0 with dual TFE, force init_frame_drop = 1 to account for
+	 * the 1 implicit IPP drop even when UMD requests no frame drops.
+	 */
+	if (path_data->usage_type == CAM_ISP_TFE_IN_RES_USAGE_DUAL &&
+		path_data->init_frame_drop == 0)
 		path_data->init_frame_drop = 1;
 
 	/*resume at frame boundary */
@@ -2712,6 +2743,36 @@ static int cam_tfe_csid_set_csid_clock_dynamically(
 	return rc;
 }
 
+static int cam_tfe_csid_set_discard_frame_cfg(
+	struct cam_tfe_csid_hw *csid_hw, void *cmd_args)
+{
+	struct cam_isp_resource_node				*res;
+	struct cam_tfe_csid_path_cfg				*path_cfg;
+	struct cam_tfe_csid_discard_init_frame_args *discard_config = NULL;
+
+	if(!csid_hw)
+		return -EINVAL;
+
+	discard_config = (struct cam_tfe_csid_discard_init_frame_args *)cmd_args;
+
+	res = discard_config->res;
+	if (res->res_type != CAM_ISP_RESOURCE_PIX_PATH ||
+		res->res_id >= CAM_TFE_CSID_PATH_RES_MAX) {
+		CAM_ERR(CAM_ISP, "CSID[%u] Invalid res_type: %d res id: %d",
+		csid_hw->hw_intf->hw_idx, res->res_type, res->res_id);
+		return -EINVAL;
+	}
+
+	if ((res->res_state == CAM_ISP_RESOURCE_STATE_RESERVED) ||
+		(res->res_state == CAM_ISP_RESOURCE_STATE_INIT_HW)) {
+			path_cfg = (struct cam_tfe_csid_path_cfg *)res->res_priv;
+			path_cfg->init_frame_drop = discard_config->num_frames;
+			path_cfg->res_sof_cnt = 0;
+		}
+
+		return 0;
+}
+
 static int cam_tfe_csid_get_regdump(struct cam_tfe_csid_hw *csid_hw,
 	void *cmd_args)
 {
@@ -2992,6 +3053,9 @@ static int cam_tfe_csid_process_cmd(void *hw_priv,
 		break;
 	case CAM_ISP_HW_CMD_DYNAMIC_CLOCK_UPDATE:
 		rc = cam_tfe_csid_set_csid_clock_dynamically(csid_hw, cmd_args);
+		break;
+	case CAM_ISP_HW_CMD_CSID_DISCARD_INIT_FRAMES:
+		rc = cam_tfe_csid_set_discard_frame_cfg(csid_hw, cmd_args);
 		break;
 	default:
 		CAM_ERR(CAM_ISP, "CSID:%d unsupported cmd:%d",
@@ -3492,6 +3556,12 @@ handle_fatal_error:
 			complete(&csid_hw->csid_ipp_complete);
 		}
 
+		if (irq_status[TFE_CSID_IRQ_REG_IPP] & TFE_CSID_PATH_INFO_INPUT_SOF) {
+			CAM_DBG(CAM_ISP, "CSID:%d IPP SOF received", csid_hw->hw_intf->hw_idx);
+			cam_tfe_csid_enable_path_for_init_frame_drop(csid_hw,
+				CAM_TFE_CSID_PATH_RES_IPP);
+		}
+
 		if ((irq_status[TFE_CSID_IRQ_REG_IPP] &
 			TFE_CSID_PATH_INFO_INPUT_SOF) &&
 			(csid_hw->csid_debug & TFE_CSID_DEBUG_ENABLE_SOF_IRQ)) {
@@ -3545,8 +3615,11 @@ handle_fatal_error:
 			complete(&csid_hw->csid_rdin_complete[i]);
 		}
 
-		if (irq_status[i] & TFE_CSID_PATH_INFO_INPUT_SOF)
+		if (irq_status[i] & TFE_CSID_PATH_INFO_INPUT_SOF) {
+			CAM_DBG(CAM_ISP, "CSID:%d RDI:%d SOF received",
+				csid_hw->hw_intf->hw_idx, i);
 			cam_tfe_csid_enable_path_for_init_frame_drop(csid_hw, i);
+		}
 
 		if ((irq_status[i] & TFE_CSID_PATH_INFO_INPUT_SOF) &&
 			(csid_hw->csid_debug & TFE_CSID_DEBUG_ENABLE_SOF_IRQ)) {
