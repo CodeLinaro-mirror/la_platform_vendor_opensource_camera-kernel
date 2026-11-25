@@ -7,6 +7,7 @@
 #include <linux/module.h>
 #include <linux/types.h>
 #include <linux/mutex.h>
+#include <linux/overflow.h>
 #include <linux/slab.h>
 #include <linux/dma-buf.h>
 #include <linux/version.h>
@@ -392,15 +393,23 @@ void *cam_mem_trace_alloc(size_t size, gfp_t gfp_flags,
 	struct cam_mem_trace_header *trace_header;
 	struct cam_mem_trace_footer *trace_footer;
 
-	alloc_sz = size + sizeof(struct cam_mem_trace_header)
-		+ sizeof(struct cam_mem_trace_footer);
+	if (check_add_overflow(size, sizeof(struct cam_mem_trace_header),
+		&alloc_sz) ||
+		check_add_overflow(alloc_sz, sizeof(struct cam_mem_trace_footer),
+		&alloc_sz)) {
+		CAM_ERR(CAM_MEM,
+			"Mem trace size overflow, size: %zu header: %zu footer: %zu",
+			size, sizeof(struct cam_mem_trace_header),
+			sizeof(struct cam_mem_trace_footer));
+		return NULL;
+	}
 
 	if (force_kalloc)
 		header_kva = kzalloc(alloc_sz, gfp_flags);
 	else
 		header_kva = kvzalloc(alloc_sz, gfp_flags);
 	if (!header_kva) {
-		CAM_ERR(CAM_MEM, "Failed to alloc mem with size: %lu bytes", size);
+		CAM_ERR(CAM_MEM, "Failed to alloc mem with size: %zu bytes", size);
 		return NULL;
 	}
 
@@ -4136,6 +4145,7 @@ int cam_mem_mgr_send_all_buffers_to_presil(int32_t iommu_hdl)
 						idx, CAM_BUFQ_GET(idx)->fd,
 						CAM_BUFQ_GET(idx)->buf_handle,
 						CAM_BUFQ_GET(idx)->flags);
+					break;
 				}
 			}
 
@@ -4148,6 +4158,19 @@ int cam_mem_mgr_send_all_buffers_to_presil(int32_t iommu_hdl)
 
 			rc = cam_mem_mgr_send_buffer_to_presil(iommu_hdl,
 				CAM_BUFQ_GET(idx)->buf_handle);
+			if (rc) {
+				CAM_ERR(CAM_PRESIL, "Failed to send buffer i:%d handle:0x%0x rc:%d",
+					idx, CAM_BUFQ_GET(idx)->buf_handle, rc);
+				return rc;
+			}
+
+			if (fd_already_sent_count >= ARRAY_SIZE(fd_already_sent)) {
+				CAM_ERR(CAM_PRESIL,
+					"fd_already_sent cache full (%zu), unable to track FD %d",
+					ARRAY_SIZE(fd_already_sent), CAM_BUFQ_GET(idx)->fd);
+				return -ENOSPC;
+			}
+
 			fd_already_sent[fd_already_sent_count++] = CAM_BUFQ_GET(idx)->fd;
 
 		} else {
