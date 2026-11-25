@@ -2,6 +2,7 @@
 /*
  * Copyright (c) 2016-2021, The Linux Foundation. All rights reserved.
  * Copyright (c) 2023 Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef __UAPI_CAM_SENSOR_H__
@@ -412,6 +413,20 @@ struct cam_sensor_streamon_dev {
 	__u32    handle_type;
 	__u32    reserved;
 	__u64    info_handle;
+} __attribute__((packed));
+
+/**
+ * struct cam_irled_init : Init command for the irled
+ * @irled_type  :    irled hw type
+ * @reserved
+ * @cmd_type    :    command buffer type
+ */
+
+struct cam_irled_init {
+	__u32    irled_type;
+	__u8     reserved;
+	__u8     cmd_type;
+	__u16    reserved1;
 } __attribute__((packed));
 
 /**
