@@ -10077,6 +10077,7 @@ static int __cam_isp_ctx_process_evt(struct cam_context *ctx,
 
 	if ((ctx->state == CAM_CTX_ACQUIRED) &&
 		(link_evt_data->evt_type != CAM_REQ_MGR_LINK_EVT_PAUSE) &&
+		(link_evt_data->evt_type != CAM_REQ_MGR_LINK_EVT_CSID_VC_DT_INFO) &&
 		(link_evt_data->evt_type != CAM_REQ_MGR_LINK_EVT_UPDATE_PROPERTIES)) {
 		CAM_WARN(CAM_ISP,
 			"Get unexpect evt:%d in acquired state, ctx: %u on link: 0x%x",
@@ -10148,6 +10149,72 @@ static int __cam_isp_ctx_process_evt(struct cam_context *ctx,
 			CAM_ERR(CAM_ISP,
 				"Failed to process drv info on ctx:%u link:0x%x, req_id:%llu rc:%d",
 				ctx->ctx_id, ctx->link_hdl, link_evt_data->req_id, rc);
+	}
+		break;
+	case CAM_REQ_MGR_LINK_EVT_CSID_VC_DT_INFO: {
+		struct cam_req_mgr_notify_msg msg = {0};
+
+		hw_cmd_args.ctxt_to_hw_map = ctx->ctxt_to_hw_map;
+		hw_cmd_args.cmd_type = CAM_HW_MGR_CMD_INTERNAL;
+		isp_hw_cmd_args.cmd_type = CAM_ISP_HW_MGR_GET_CID_FOR_VC_DT;
+		isp_hw_cmd_args.u.cid_for_vc_dt.vc =
+			link_evt_data->u.cid_sync_info.vc;
+		isp_hw_cmd_args.u.cid_for_vc_dt.dt =
+			link_evt_data->u.cid_sync_info.dt;
+		hw_cmd_args.u.internal_args = (void *)&isp_hw_cmd_args;
+
+		rc = ctx->hw_mgr_intf->hw_cmd(ctx->hw_mgr_intf->hw_mgr_priv,
+			&hw_cmd_args);
+		if (rc) {
+			CAM_ERR(CAM_ISP,
+				"Failed to fetch CID for vc:%d dt:%d on ctx:%u link:0x%x rc:%d",
+				link_evt_data->u.cid_sync_info.vc,
+				link_evt_data->u.cid_sync_info.dt,
+				ctx->ctx_id, ctx->link_hdl, rc);
+			break;
+		}
+
+		if (!isp_hw_cmd_args.u.cid_for_vc_dt.cid_valid) {
+			CAM_DBG(CAM_ISP,
+				"No CID programmed yet for vc:%d dt:%d on ctx:%u link:0x%x",
+				link_evt_data->u.cid_sync_info.vc,
+				link_evt_data->u.cid_sync_info.dt,
+				ctx->ctx_id, ctx->link_hdl);
+			break;
+		}
+
+		if (!ctx->ctx_crm_intf || !ctx->ctx_crm_intf->notify_msg) {
+			CAM_ERR(CAM_ISP,
+				"No crm intf to return CID on ctx:%u link:0x%x",
+				ctx->ctx_id, ctx->link_hdl);
+			rc = -EINVAL;
+			break;
+		}
+
+		msg.link_hdl = ctx->link_hdl;
+		msg.dev_hdl = ctx->dev_hdl;
+		msg.req_id = link_evt_data->req_id;
+		msg.msg_type = CAM_REQ_MGR_MSG_CID_INFO;
+		msg.u.cid_sync_info.vc = link_evt_data->u.cid_sync_info.vc;
+		msg.u.cid_sync_info.dt = link_evt_data->u.cid_sync_info.dt;
+		msg.u.cid_sync_info.cid = isp_hw_cmd_args.u.cid_for_vc_dt.cid;
+		msg.u.cid_sync_info.cid_valid = true;
+
+		rc = ctx->ctx_crm_intf->notify_msg(&msg);
+		if (rc)
+			CAM_ERR(CAM_ISP,
+				"Failed to return CID:%d for vc:%d dt:%d on ctx:%u link:0x%x rc:%d",
+				isp_hw_cmd_args.u.cid_for_vc_dt.cid,
+				link_evt_data->u.cid_sync_info.vc,
+				link_evt_data->u.cid_sync_info.dt,
+				ctx->ctx_id, ctx->link_hdl, rc);
+		else
+			CAM_DBG(CAM_ISP,
+				"Returned CID:%d for vc:%d dt:%d on ctx:%u link:0x%x",
+				isp_hw_cmd_args.u.cid_for_vc_dt.cid,
+				link_evt_data->u.cid_sync_info.vc,
+				link_evt_data->u.cid_sync_info.dt,
+				ctx->ctx_id, ctx->link_hdl);
 	}
 		break;
 	default:

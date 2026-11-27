@@ -91,7 +91,10 @@ static int cam_sensor_update_req_mgr(
 	bool external_trigger)
 {
 	int rc = 0;
+	uint32_t offset;
 	struct cam_req_mgr_add_request add_req;
+	struct cci_sync_info      *sync_info  = NULL;
+	struct cci_timer_sync_info *timer      = NULL;
 
 	memset(&add_req, 0, sizeof(add_req));
 	add_req.link_hdl = s_ctrl->bridge_intf.link_hdl;
@@ -100,6 +103,19 @@ static int cam_sensor_update_req_mgr(
 	CAM_DBG(CAM_SENSOR, " Rxed Req Id: %llu",
 		csl_packet->header.request_id);
 	add_req.dev_hdl = s_ctrl->bridge_intf.device_hdl;
+
+	offset = csl_packet->header.request_id % MAX_PER_FRAME_ARRAY;
+
+	sync_info = &s_ctrl->sync_cfg;
+
+	timer = &sync_info->cci_timer_info_flex[0];
+	if ((s_ctrl->io_master_info.master_type == CCI_MASTER) &&
+		(timer->trigger_cntrl_info.repeat_freq_info.freq_mode == CCI_TIMER_INFINITE_FRAME) &&
+		(s_ctrl->has_sync_cfg)) {
+		CAM_DBG(CAM_SENSOR, "ADDING REQ:%d WITH EOF EXTRA APPLY", csl_packet->header.request_id);
+		add_req.eof_extra_apply = true;
+	}
+
 	if (s_ctrl->bridge_intf.crm_cb &&
 		s_ctrl->bridge_intf.crm_cb->add_req) {
 		rc = s_ctrl->bridge_intf.crm_cb->add_req(&add_req);
@@ -1438,6 +1454,7 @@ void cam_sensor_shutdown(struct cam_sensor_ctrl_t *s_ctrl)
 	s_ctrl->last_flush_req = 0;
 	s_ctrl->sensor_state = CAM_SENSOR_INIT;
 	s_ctrl->fsync_blob_ready = false;
+	s_ctrl->has_sync_cfg = false;
 }
 
 int cam_sensor_match_id(struct cam_sensor_ctrl_t *s_ctrl)
@@ -1772,6 +1789,7 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 		s_ctrl->stream_off_on_flush = false;
 		s_ctrl->is_stream_off_pkt_updated = false;
 		s_ctrl->fsync_blob_ready = false;
+		s_ctrl->has_sync_cfg = false;
 		memset(s_ctrl->sensor_res, 0, sizeof(s_ctrl->sensor_res));
 		CAM_INFO(CAM_SENSOR,
 			"CAM_ACQUIRE_DEV Success for %s sensor_id:0x%x,sensor_slave_addr:0x%x",
@@ -1854,6 +1872,7 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 		s_ctrl->stream_off_on_flush = false;
 		s_ctrl->is_stream_off_pkt_updated = false;
 		s_ctrl->fsync_blob_ready = false;
+		s_ctrl->has_sync_cfg = false;
 	}
 		break;
 	case CAM_QUERY_CAP: {
@@ -1882,6 +1901,19 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 			goto release_mutex;
 		}
 
+		if (s_ctrl->has_sync_cfg == true) {
+			if (s_ctrl->sync_cfg.operational_mode == CCI_TIMER_MODE_SYNC_WITH_ASYNC_CID_INPUT) {
+				CAM_INFO(CAM_SENSOR, "CALLING FSYNC CONFIGURE");
+				cam_sensor_fsync_configure_blob(s_ctrl, 1);
+			}
+
+			rc = cam_sensor_fsync_apply(s_ctrl, 0);
+			if (rc < 0)
+				CAM_ERR(CAM_SENSOR,
+					"fsync EOF re-arm failed for req %lld rc=%d",
+					0, rc);
+			rc = 0;
+		}
 		if (s_ctrl->i2c_data.streamon_settings.is_settings_valid &&
 			(s_ctrl->i2c_data.streamon_settings.request_id == 0)) {
 			rc = cam_sensor_apply_settings(s_ctrl, 0,
@@ -2529,6 +2561,39 @@ EXIT_RESTORE:
 	return rc;
 }
 
+/*
+ * Arms the CCI GPIO fsync queue at EOF. Called by CRM's eof_extra_apply
+ * dispatch, separately from the normal SOF apply. Must not touch I2C lists,
+ * last_applied_req, or applied_timestamp - those are owned by the SOF path.
+ */
+static int32_t cam_sensor_apply_fsync_eof(struct cam_sensor_ctrl_t *s_ctrl,
+	int64_t req_id)
+{
+	int32_t rc;
+	int64_t next_req_id = req_id + 1;
+
+	CAM_DBG(CAM_SENSOR, "Enter req_id%llu", req_id);
+
+	if (s_ctrl->io_master_info.master_type != CCI_MASTER)
+		return 0;
+
+	/*
+	 * Arm frame N+1's queue at EOF of frame N, so the CCI WAIT_SYNC has the
+	 * whole vertical-blanking window as margin before N+1's SOF (arming at
+	 * N+1's own SOF was too late - the target line was already passing).
+	 * N+1's blob is normally already decoded by now (pipeline_delay=2);
+	 * cam_sensor_fsync_apply() exact-matches req_id and falls back to the
+	 * has_sync_cfg cache if not, so this never uses stale/garbage data.
+	 */
+	rc = cam_sensor_fsync_apply(s_ctrl, next_req_id);
+	if (rc < 0)
+		CAM_ERR(CAM_SENSOR,
+			"fsync EOF re-arm failed for req %lld rc=%d",
+			next_req_id, rc);
+
+	return rc;
+}
+
 int32_t cam_sensor_apply_request(struct cam_req_mgr_apply_request *apply)
 {
 	int32_t rc = 0;
@@ -2546,6 +2611,10 @@ int32_t cam_sensor_apply_request(struct cam_req_mgr_apply_request *apply)
 		CAM_ERR(CAM_SENSOR, "Device data is NULL");
 		return -EINVAL;
 	}
+
+	/* EOF callback: fsync queue re-arm only, no normal apply accounting. */
+	if (apply->trigger_point == CAM_TRIGGER_POINT_EOF)
+		return cam_sensor_apply_fsync_eof(s_ctrl, apply->request_id);
 
 	if ((apply->recovery) && (apply->request_id > 0)) {
 		if (apply->request_id <= s_ctrl->last_applied_req) {
@@ -2750,6 +2819,29 @@ int32_t cam_sensor_flush_request(struct cam_req_mgr_flush_request *flush_req)
 	return rc;
 }
 
+static void cam_sensor_handle_cid_info_evt(struct cam_sensor_ctrl_t *s_ctrl,
+	struct cam_req_mgr_link_evt_data *evt_data)
+{
+	if (evt_data->u.cid_sync_info.cid_valid) {
+		s_ctrl->csid_cid = evt_data->u.cid_sync_info.cid;
+		s_ctrl->csid_cid_vc = evt_data->u.cid_sync_info.vc;
+		s_ctrl->csid_cid_dt = evt_data->u.cid_sync_info.dt;
+		s_ctrl->csid_cid_valid = true;
+		CAM_DBG(CAM_SENSOR,
+			"[%s] received CID:%d for vc:%d dt:%d from ISP/CSID",
+			s_ctrl->sensor_name, s_ctrl->csid_cid,
+			s_ctrl->csid_cid_vc, s_ctrl->csid_cid_dt);
+	} else {
+		CAM_DBG(CAM_SENSOR,
+			"[%s] received CID info without valid CID for vc:%d dt:%d cid:%d valid:%d",
+			s_ctrl->sensor_name,
+			evt_data->u.cid_sync_info.vc,
+			evt_data->u.cid_sync_info.dt,
+			evt_data->u.cid_sync_info.cid,
+			evt_data->u.cid_sync_info.cid_valid);
+	}
+}
+
 int cam_sensor_process_evt(struct cam_req_mgr_link_evt_data *evt_data)
 {
 	int                        rc = 0, offset;
@@ -2767,6 +2859,16 @@ int cam_sensor_process_evt(struct cam_req_mgr_link_evt_data *evt_data)
 	}
 
 	CAM_DBG(CAM_SENSOR, "Received evt:%d", evt_data->evt_type);
+
+	/*
+	 * CID_INFO can be returned synchronously from CRM while the sensor is
+	 * still parsing the fsync blob under cam_sensor_mutex. Do not take the
+	 * same mutex here, or the valid CID never gets cached for apply.
+	 */
+	if (evt_data->evt_type == CAM_REQ_MGR_LINK_EVT_CID_INFO) {
+		cam_sensor_handle_cid_info_evt(s_ctrl, evt_data);
+		return rc;
+	}
 
 	mutex_lock(&(s_ctrl->cam_sensor_mutex));
 

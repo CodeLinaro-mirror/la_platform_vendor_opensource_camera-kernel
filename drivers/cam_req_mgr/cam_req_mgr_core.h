@@ -272,11 +272,15 @@ struct cam_req_mgr_apply {
  * @num_dev         : Number of devices need to be applied at this trigger point
  * @dev_hdl         : Device handle who requested for special ops
  * @apply_at_eof    : Boolean Identifier for request to be applied at EOF
+ * @eof_extra_apply_map : dev_bit mask of devices that want an extra apply_req()
+ *                        at EOF (in addition to their normal SOF apply), used
+ *                        for fsync queue re-arm. Reset wherever apply_at_eof is.
  */
 struct crm_tbl_slot_special_ops {
 	uint32_t num_dev;
 	int32_t dev_hdl[MAX_DEV_FOR_SPECIAL_OPS];
 	bool apply_at_eof;
+	uint32_t eof_extra_apply_map;
 };
 
 /**

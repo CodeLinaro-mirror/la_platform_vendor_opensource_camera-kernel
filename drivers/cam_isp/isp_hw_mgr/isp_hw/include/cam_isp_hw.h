@@ -243,6 +243,7 @@ enum cam_isp_hw_cmd_type {
 	CAM_IFE_CSID_PROGRAM_OFFLINE_CMD,
 	CAM_IFE_CSID_SET_DUAL_SYNC_CONFIG,
 	CAM_IFE_CSID_RESET_OUT_OF_SYNC_CNT,
+	CAM_IFE_CSID_CMD_GET_CID_FOR_VC_DT,
 	CAM_ISP_HW_CMD_CSID_DYNAMIC_SWITCH_UPDATE,
 	CAM_ISP_HW_CMD_CSID_DISCARD_INIT_FRAMES,
 	CAM_ISP_HW_CMD_BUF_UPDATE,
@@ -281,6 +282,20 @@ enum cam_isp_hw_cmd_type {
 	CAM_ISP_HW_CMD_UPDATE_VFE_SRC_RES_IRQ_MASK,
 	CAM_ISP_HW_CMD_UPDATE_VFE_OUT_RES_IRQ_MASK,
 	CAM_ISP_HW_CMD_MAX,
+};
+
+/**
+ * struct cam_csid_get_cid_for_vc_dt - VC/DT to CID lookup args
+ * @vc:        input virtual channel to look up
+ * @dt:        input data type to look up
+ * @cid:       CID that CSID programmed for the given VC/DT (output)
+ * @cid_valid: set to true when a matching CID was found
+ */
+struct cam_csid_get_cid_for_vc_dt {
+	uint32_t vc;
+	uint32_t dt;
+	uint32_t cid;
+	bool     cid_valid;
 };
 
 /*

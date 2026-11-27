@@ -298,10 +298,12 @@ int cam_dma_fence_get_put_ref(
 
 	seqno = dma_fence->seqno;
 	refcnt = kref_read(&dma_fence->refcount);
-	if (get_or_put)
+	if (get_or_put) {
 		dma_fence_get(dma_fence);
-	else
-		dma_fence_put(dma_fence);
+	} else if (kref_put(&dma_fence->refcount, dma_fence_release)) {
+		row->fence = NULL;
+		row->state = CAM_DMA_FENCE_STATE_INVALID;
+	}
 
 	spin_unlock_bh(&g_cam_dma_fence_dev->row_spinlocks[dma_fence_row_idx]);
 

@@ -430,6 +430,35 @@ static int cam_tfe_csid_cid_get(struct cam_tfe_csid_hw *csid_hw,
 	return -EINVAL;
 }
 
+static int cam_tfe_csid_get_cid_for_vc_dt(struct cam_tfe_csid_hw *csid_hw,
+	uint32_t vc, uint32_t dt, uint32_t *cid)
+{
+	uint32_t i, j;
+
+	if (!cid)
+		return -EINVAL;
+
+	for (i = 0; i < CAM_TFE_CSID_CID_MAX; i++) {
+		if (!csid_hw->cid_res[i].cnt)
+			continue;
+
+		for (j = 0; j < csid_hw->cid_res[i].num_valid_vc_dt; j++) {
+			if (csid_hw->cid_res[i].vc_dt[j].vc == vc &&
+				csid_hw->cid_res[i].vc_dt[j].dt == dt) {
+				*cid = i;
+				CAM_DBG(CAM_ISP,
+					"CSID:%d found cid:%d for vc:%d dt:%d",
+					csid_hw->hw_intf->hw_idx, i, vc, dt);
+				return 0;
+			}
+		}
+	}
+
+	CAM_DBG(CAM_ISP, "CSID:%d no cid for vc:%d dt:%d",
+		csid_hw->hw_intf->hw_idx, vc, dt);
+	return -ENODEV;
+}
+
 static int cam_tfe_csid_global_reset(struct cam_tfe_csid_hw *csid_hw)
 {
 	struct cam_hw_soc_info                *soc_info;
@@ -3212,6 +3241,18 @@ static int cam_tfe_csid_process_cmd(void *hw_priv,
 	case CAM_ISP_HW_CMD_DYNAMIC_CLOCK_UPDATE:
 		rc = cam_tfe_csid_set_csid_clock_dynamically(csid_hw, cmd_args);
 		break;
+	case CAM_IFE_CSID_CMD_GET_CID_FOR_VC_DT: {
+		struct cam_csid_get_cid_for_vc_dt *cid_args =
+			(struct cam_csid_get_cid_for_vc_dt *)cmd_args;
+
+		rc = cam_tfe_csid_get_cid_for_vc_dt(csid_hw,
+			cid_args->vc, cid_args->dt, &cid_args->cid);
+		cid_args->cid_valid = (rc == 0);
+		/* Not finding a CID on this HW is not a hard error */
+		if (rc == -ENODEV)
+			rc = 0;
+		break;
+	}
 	default:
 		CAM_ERR(CAM_ISP, "CSID:%d unsupported cmd:%d",
 			csid_hw->hw_intf->hw_idx, cmd_type);
