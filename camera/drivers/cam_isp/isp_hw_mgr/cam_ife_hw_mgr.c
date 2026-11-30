@@ -49,6 +49,8 @@
 #define MAX_PARAMS_FOR_IRQ_INJECT     5
 #define IRQ_INJECT_DISPLAY_BUF_LEN    4096
 
+#define CAM_IFE_MGR_DUMP_STREAM_INFO_NUM_WORDS  10
+
 typedef int (*cam_isp_irq_inject_cmd_parse_handler)(
 	struct cam_isp_irq_inject_param *irq_inject_param,
 	uint32_t param_index, char *token, bool *is_query);
@@ -7056,6 +7058,62 @@ end:
 	return;
 }
 
+static int cam_isp_copy_axi_path_by_usage(
+	struct cam_isp_bw_config_internal_v2   *bw_config,
+	struct cam_axi_vote                    *isp_vote,
+	uint32_t                                usage_data)
+{
+	int i, j = isp_vote->num_paths;
+
+	for (i = 0; i < bw_config->num_paths; i++) {
+		if (bw_config->axi_path[i].usage_data != usage_data)
+			continue;
+
+		if (j >= CAM_CPAS_MAX_PATHS_PER_CLIENT) {
+			CAM_ERR(CAM_ISP, "%s: Exceeded max paths %d",
+				__func__, CAM_CPAS_MAX_PATHS_PER_CLIENT);
+			return -EINVAL;
+		}
+
+		memcpy(&isp_vote->axi_path[j], &bw_config->axi_path[i],
+			sizeof(struct cam_cpas_axi_per_path_bw_vote));
+		j++;
+	}
+
+	isp_vote->num_paths = j;
+	return 0;
+}
+
+static int cam_isp_copy_axi_path_by_rdi(
+	struct cam_isp_bw_config_internal_v2   *bw_config,
+	struct cam_axi_vote                    *isp_vote,
+	uint32_t                                usage_data,
+	uint32_t                                path_data_base,
+	uint32_t                                rdi_offset)
+{
+	int i, j = isp_vote->num_paths;
+
+	for (i = 0; i < bw_config->num_paths; i++) {
+		if ((bw_config->axi_path[i].usage_data != usage_data) ||
+			((bw_config->axi_path[i].path_data_type - path_data_base) !=
+			rdi_offset))
+			continue;
+
+		if (j >= CAM_CPAS_MAX_PATHS_PER_CLIENT) {
+			CAM_ERR(CAM_ISP, "%s: Exceeded max paths %d",
+				__func__, CAM_CPAS_MAX_PATHS_PER_CLIENT);
+			return -EINVAL;
+		}
+
+		memcpy(&isp_vote->axi_path[j], &bw_config->axi_path[i],
+			sizeof(struct cam_cpas_axi_per_path_bw_vote));
+		j++;
+	}
+
+	isp_vote->num_paths = j;
+	return 0;
+}
+
 static int cam_isp_classify_vote_info(
 	struct cam_isp_hw_mgr_res              *hw_mgr_res,
 	struct cam_isp_bw_config_internal_v2   *bw_config,
@@ -7066,7 +7124,7 @@ static int cam_isp_classify_vote_info(
 	bool                                   *nrdi_r_bw_updated,
 	bool                                    is_sfe_shdr)
 {
-	int                                   rc = 0, i, j = 0;
+	int                                   rc = 0, i;
 
 	if (hw_type == CAM_ISP_HW_TYPE_VFE) {
 		if ((hw_mgr_res->res_id == CAM_ISP_HW_VFE_IN_CAMIF)
@@ -7077,56 +7135,31 @@ static int cam_isp_classify_vote_info(
 				if (*nrdi_l_bw_updated)
 					return rc;
 
-				for (i = 0; i < bw_config->num_paths; i++) {
-					if (bw_config->axi_path[i].usage_data ==
-						CAM_ISP_USAGE_LEFT_PX) {
-						memcpy(&isp_vote->axi_path[j],
-							&bw_config->axi_path[i],
-							sizeof(struct
-							cam_cpas_axi_per_path_bw_vote));
-						j++;
-					}
-				}
-				isp_vote->num_paths = j;
+				rc = cam_isp_copy_axi_path_by_usage(bw_config,
+					isp_vote, CAM_ISP_USAGE_LEFT_PX);
+				if (rc)
+					return rc;
 
 				*nrdi_l_bw_updated = true;
 			} else {
 				if (*nrdi_r_bw_updated)
 					return rc;
 
-				for (i = 0; i < bw_config->num_paths; i++) {
-					if (bw_config->axi_path[i].usage_data ==
-						CAM_ISP_USAGE_RIGHT_PX) {
-						memcpy(&isp_vote->axi_path[j],
-							&bw_config->axi_path[i],
-							sizeof(struct
-							cam_cpas_axi_per_path_bw_vote));
-						j++;
-					}
-				}
-				isp_vote->num_paths = j;
+				rc = cam_isp_copy_axi_path_by_usage(bw_config,
+					isp_vote, CAM_ISP_USAGE_RIGHT_PX);
+				if (rc)
+					return rc;
 
 				*nrdi_r_bw_updated = true;
 			}
 		} else if ((hw_mgr_res->res_id >= CAM_ISP_HW_VFE_IN_RDI0)
 			&& (hw_mgr_res->res_id <=
 			CAM_ISP_HW_VFE_IN_RDI5)) {
-			for (i = 0; i < bw_config->num_paths; i++) {
-				if ((bw_config->axi_path[i].usage_data ==
-					CAM_ISP_USAGE_RDI) &&
-					((bw_config->axi_path[i].path_data_type -
-					CAM_AXI_PATH_DATA_IFE_RDI0) ==
-					(hw_mgr_res->res_id -
-					CAM_ISP_HW_VFE_IN_RDI0))) {
-					memcpy(&isp_vote->axi_path[j],
-						&bw_config->axi_path[i],
-						sizeof(struct
-						cam_cpas_axi_per_path_bw_vote));
-					j++;
-				}
-			}
-			isp_vote->num_paths = j;
-
+			rc = cam_isp_copy_axi_path_by_rdi(bw_config, isp_vote,
+				CAM_ISP_USAGE_RDI, CAM_AXI_PATH_DATA_IFE_RDI0,
+				hw_mgr_res->res_id - CAM_ISP_HW_VFE_IN_RDI0);
+			if (rc)
+				return rc;
 		} else {
 			if (hw_mgr_res->hw_res[split_idx]) {
 				CAM_ERR(CAM_ISP, "Invalid res_id %u, split_idx: %u",
@@ -7141,31 +7174,17 @@ static int cam_isp_classify_vote_info(
 			(hw_mgr_res->res_id == CAM_ISP_HW_SFE_IN_RD)) {
 			if ((split_idx == CAM_ISP_HW_SPLIT_LEFT) &&
 				(!(*nrdi_l_bw_updated))) {
-				for (i = 0; i < bw_config->num_paths; i++) {
-					if (bw_config->axi_path[i].usage_data ==
-						CAM_ISP_USAGE_SFE_LEFT) {
-						memcpy(&isp_vote->axi_path[j],
-							&bw_config->axi_path[i],
-							sizeof(struct
-							cam_cpas_axi_per_path_bw_vote));
-						j++;
-					}
-				}
-				isp_vote->num_paths = j;
+				rc = cam_isp_copy_axi_path_by_usage(bw_config,
+					isp_vote, CAM_ISP_USAGE_SFE_LEFT);
+				if (rc)
+					return rc;
 
 				*nrdi_l_bw_updated = true;
 			} else if (!(*nrdi_r_bw_updated)) {
-				for (i = 0; i < bw_config->num_paths; i++) {
-					if (bw_config->axi_path[i].usage_data ==
-						CAM_ISP_USAGE_SFE_RIGHT) {
-						memcpy(&isp_vote->axi_path[j],
-							&bw_config->axi_path[i],
-							sizeof(struct
-							cam_cpas_axi_per_path_bw_vote));
-						j++;
-					}
-				}
-				isp_vote->num_paths = j;
+				rc = cam_isp_copy_axi_path_by_usage(bw_config,
+					isp_vote, CAM_ISP_USAGE_SFE_RIGHT);
+				if (rc)
+					return rc;
 
 				*nrdi_r_bw_updated = true;
 			}
@@ -7174,21 +7193,11 @@ static int cam_isp_classify_vote_info(
 		if ((hw_mgr_res->res_id >= CAM_ISP_HW_SFE_IN_RDI0)
 			&& (hw_mgr_res->res_id <=
 			CAM_ISP_HW_SFE_IN_RDI4)) {
-			for (i = 0; i < bw_config->num_paths; i++) {
-				if ((bw_config->axi_path[i].usage_data ==
-					CAM_ISP_USAGE_SFE_RDI) &&
-					((bw_config->axi_path[i].path_data_type -
-					CAM_AXI_PATH_DATA_SFE_RDI0) ==
-					(hw_mgr_res->res_id -
-					CAM_ISP_HW_SFE_IN_RDI0))) {
-					memcpy(&isp_vote->axi_path[j],
-						&bw_config->axi_path[i],
-						sizeof(struct
-						cam_cpas_axi_per_path_bw_vote));
-					j++;
-				}
-			}
-			isp_vote->num_paths = j;
+			rc = cam_isp_copy_axi_path_by_rdi(bw_config, isp_vote,
+				CAM_ISP_USAGE_SFE_RDI, CAM_AXI_PATH_DATA_SFE_RDI0,
+				hw_mgr_res->res_id - CAM_ISP_HW_SFE_IN_RDI0);
+			if (rc)
+				return rc;
 		}
 	}
 
@@ -11754,6 +11763,7 @@ static void cam_isp_copy_fcg_config(
 static int cam_isp_blob_fcg_config_prepare(
 	struct cam_isp_generic_fcg_config     *fcg_config_args,
 	struct cam_hw_prepare_update_args     *prepare,
+	uint32_t                               blob_size,
 	enum cam_isp_hw_type                   hw_type)
 {
 	struct cam_ife_hw_mgr_ctx             *ctx = NULL;
@@ -11795,6 +11805,13 @@ static int cam_isp_blob_fcg_config_prepare(
 	fcg_size += fcg_config_args->num_ch_ctx *
 		(fcg_config_args->num_predictions - 1) *
 		sizeof(struct cam_isp_predict_fcg_config);
+
+	if (fcg_size > blob_size) {
+		CAM_ERR(CAM_ISP,
+			"%s: FCG config size %u exceeds blob size %u, ctx_idx: %u, request_id: %llu",
+			__func__, fcg_size, blob_size, c_ctx->ctx_index, request_id);
+		return -EINVAL;
+	}
 
 	if (fcg_size != fcg_config_args->size) {
 		CAM_ERR(CAM_ISP,
@@ -12026,6 +12043,15 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		bw_config_size = sizeof(struct cam_isp_bw_config) + ((bw_config_u->num_rdi-1)*
 					sizeof(struct cam_isp_bw_vote));
 
+		if (blob_size < bw_config_size) {
+			CAM_ERR(CAM_ISP,
+				"Invalid blob size: %u expected %zu, num_rdi: %u, bw_cfg size: %zu, bw_vote size: %zu, ctx_idx: %u",
+				blob_size, bw_config_size, bw_config_u->num_rdi,
+				sizeof(struct cam_isp_bw_config),
+				sizeof(struct cam_isp_bw_vote), c_ctx->ctx_index);
+			return -EINVAL;
+		}
+
 		rc = cam_common_mem_kdup((void **)&bw_config, bw_config_u, bw_config_size);
 		if (rc) {
 			CAM_ERR(CAM_ISP, "Alloc and copy request bw_config failed");
@@ -12050,17 +12076,6 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 				cam_common_mem_free(bw_config);
 				return -EINVAL;
 			}
-		}
-
-		if ((bw_config->num_rdi != 0) && (blob_size <
-			(sizeof(struct cam_isp_bw_config) +
-			(bw_config->num_rdi - 1) *
-			sizeof(struct cam_isp_bw_vote)))) {
-			CAM_ERR(CAM_ISP, "Invalid blob size %u expected %lu ctx_idx: %u",
-				blob_size, sizeof(struct cam_isp_bw_config) +
-				(bw_config->num_rdi - 1) *
-				sizeof(struct cam_isp_bw_vote), c_ctx->ctx_index);
-			return -EINVAL;
 		}
 
 		if (!prepare || !prepare->priv ||
@@ -12106,6 +12121,15 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		bw_config_size = sizeof(struct cam_isp_bw_config_v2) + ((bw_config_u->num_paths-1)*
 					sizeof(struct cam_axi_per_path_bw_vote));
 
+		if (blob_size < bw_config_size) {
+			CAM_ERR(CAM_ISP,
+				"Invalid blob size: %u expected %zu, num_paths: %u, bw_cfg_v2 size: %zu, per_path_vote size: %zu, ctx_idx: %u",
+				blob_size, bw_config_size, bw_config_u->num_paths,
+				sizeof(struct cam_isp_bw_config_v2),
+				sizeof(struct cam_axi_per_path_bw_vote), c_ctx->ctx_index);
+			return -EINVAL;
+		}
+
 		rc = cam_common_mem_kdup((void **)&bw_config, bw_config_u, bw_config_size);
 		if (rc) {
 			CAM_ERR(CAM_ISP, "Alloc and copy request bw_config failed");
@@ -12133,19 +12157,6 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 				cam_common_mem_free(bw_config);
 				return -EINVAL;
 			}
-		}
-
-		if ((bw_config->num_paths != 0) && (blob_size <
-			(sizeof(struct cam_isp_bw_config_v2) +
-			(bw_config->num_paths - 1) *
-			sizeof(struct cam_axi_per_path_bw_vote)))) {
-			CAM_ERR(CAM_ISP,
-				"Invalid blob size: %u, num_paths: %u, bw_config size: %lu, per_path_vote size: %lu, ctx_idx: %u",
-				blob_size, bw_config->num_paths,
-				sizeof(struct cam_isp_bw_config_v2),
-				sizeof(struct cam_axi_per_path_bw_vote), c_ctx->ctx_index);
-			cam_common_mem_free(bw_config);
-			return -EINVAL;
 		}
 
 		if (!prepare || !prepare->priv ||
@@ -12589,7 +12600,7 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 		}
 
 		rc = cam_isp_blob_fcg_config_prepare(fcg_config_args,
-			prepare, CAM_ISP_HW_TYPE_VFE);
+			prepare, blob_size, CAM_ISP_HW_TYPE_VFE);
 		if (rc)
 			CAM_ERR(CAM_ISP,
 				"FCG configuration preparation failed, rc: %d, ctx_idx: %d",
@@ -13356,7 +13367,7 @@ static int cam_sfe_packet_generic_blob_handler(void *user_data,
 		}
 
 		rc = cam_isp_blob_fcg_config_prepare(fcg_config_args,
-			prepare, CAM_ISP_HW_TYPE_SFE);
+			prepare, blob_size, CAM_ISP_HW_TYPE_SFE);
 		if (rc)
 			CAM_ERR(CAM_ISP,
 				"FCG configuration preparation failed, rc: %d, ctx_idx: %d",
@@ -15303,6 +15314,8 @@ static int cam_ife_mgr_int_cmd(void                        *hw_mgr_priv,
 	struct cam_ife_hw_mgr            *hw_mgr = hw_mgr_priv;
 	struct cam_isp_comp_record_query *query_cmd;
 	struct cam_packet                *packet;
+	struct cam_common_hw_dump_args   *ife_dump_args;
+	size_t min_len, remain_len;
 	int rc = 0;
 
 	switch (isp_hw_cmd_args->cmd_type) {
@@ -15392,6 +15405,28 @@ static int cam_ife_mgr_int_cmd(void                        *hw_mgr_priv,
 			&isp_hw_cmd_args->u.sof_ts.prev,  NULL, true);
 		break;
 	case CAM_ISP_HW_MGR_DUMP_STREAM_INFO:
+		ife_dump_args =
+			(struct cam_common_hw_dump_args *)isp_hw_cmd_args->cmd_data;
+
+		if (ife_dump_args->buf_len <= ife_dump_args->offset) {
+			CAM_WARN(CAM_ISP,
+				"IFE stream info: Dump buffer overshoot len %zu offset %zu",
+				ife_dump_args->buf_len, ife_dump_args->offset);
+			rc = -ENOSPC;
+			break;
+		}
+
+		min_len = sizeof(struct cam_common_hw_dump_header) +
+			CAM_IFE_MGR_DUMP_STREAM_INFO_NUM_WORDS * sizeof(int32_t);
+		remain_len = ife_dump_args->buf_len - ife_dump_args->offset;
+		if (remain_len < min_len) {
+			CAM_WARN(CAM_ISP,
+				"IFE stream info: Dump buffer exhaust remain %zu min %zu",
+				remain_len, min_len);
+			rc = -ENOSPC;
+			break;
+		}
+
 		rc = cam_common_user_dump_helper(
 			(void *)(isp_hw_cmd_args->cmd_data),
 			cam_ife_mgr_user_dump_stream_info, hw_mgr_ctx,

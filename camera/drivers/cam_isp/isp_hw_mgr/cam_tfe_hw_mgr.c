@@ -44,6 +44,8 @@
 #define CAM_TFE_HW_MGR_STATE_INACTIVE  0
 #define CAM_TFE_HW_MGR_STATE_ACTIVE    1
 
+#define CAM_TFE_MGR_DUMP_STREAM_INFO_NUM_WORDS  3
+
 static struct cam_tfe_hw_mgr g_tfe_hw_mgr;
 static uint32_t g_num_tfe_available, g_num_tfe_functional;
 static uint32_t g_num_tfe_lite_available, g_num_tfe_lite_functional;
@@ -2896,6 +2898,14 @@ static int cam_tfe_classify_vote_info(
 			for (i = 0; i < bw_config->num_paths; i++) {
 				if (bw_config->axi_path[i].usage_data ==
 					CAM_ISP_TFE_USAGE_LEFT_PX) {
+					if (j >= CAM_CPAS_MAX_PATHS_PER_CLIENT) {
+						CAM_ERR(CAM_ISP,
+							"%s: Exceeded max paths %d",
+							__func__,
+							CAM_CPAS_MAX_PATHS_PER_CLIENT);
+						return -EINVAL;
+					}
+
 					memcpy(&isp_vote->axi_path[j],
 						&bw_config->axi_path[i],
 						sizeof(struct
@@ -2913,6 +2923,14 @@ static int cam_tfe_classify_vote_info(
 			for (i = 0; i < bw_config->num_paths; i++) {
 				if (bw_config->axi_path[i].usage_data ==
 					CAM_ISP_TFE_USAGE_RIGHT_PX) {
+					if (j >= CAM_CPAS_MAX_PATHS_PER_CLIENT) {
+						CAM_ERR(CAM_ISP,
+							"%s: Exceeded max paths %d",
+							__func__,
+							CAM_CPAS_MAX_PATHS_PER_CLIENT);
+						return -EINVAL;
+					}
+
 					memcpy(&isp_vote->axi_path[j],
 						&bw_config->axi_path[i],
 						sizeof(struct
@@ -2934,6 +2952,14 @@ static int cam_tfe_classify_vote_info(
 				CAM_AXI_PATH_DATA_IFE_RDI0) ==
 				(hw_mgr_res->res_id -
 				CAM_ISP_HW_TFE_IN_RDI0))) {
+				if (j >= CAM_CPAS_MAX_PATHS_PER_CLIENT) {
+					CAM_ERR(CAM_ISP,
+						"%s: Exceeded max paths %d",
+						__func__,
+						CAM_CPAS_MAX_PATHS_PER_CLIENT);
+					return -EINVAL;
+				}
+
 				memcpy(&isp_vote->axi_path[j],
 					&bw_config->axi_path[i],
 					sizeof(struct
@@ -6050,6 +6076,8 @@ static int cam_tfe_mgr_cmd(void *hw_mgr_priv, void *cmd_args)
 	struct cam_isp_hw_cmd_args *isp_hw_cmd_args = NULL;
 	struct cam_packet          *packet;
 	struct cam_tfe_comp_record_query *query_cmd;
+	struct cam_common_hw_dump_args *tfe_dump_args;
+	size_t min_len, remain_len;
 
 	if (!hw_mgr_priv || !cmd_args) {
 		CAM_ERR(CAM_ISP, "Invalid arguments");
@@ -6124,6 +6152,28 @@ static int cam_tfe_mgr_cmd(void *hw_mgr_priv, void *cmd_args)
 			rc = cam_tfe_hw_mgr_csiphy_clk_sync(ctx, isp_hw_cmd_args->cmd_data);
 			break;
 		case CAM_ISP_HW_MGR_DUMP_STREAM_INFO:
+			tfe_dump_args =
+				(struct cam_common_hw_dump_args *)isp_hw_cmd_args->cmd_data;
+
+			if (tfe_dump_args->buf_len <= tfe_dump_args->offset) {
+				CAM_WARN(CAM_ISP,
+					"TFE stream info: Dump buffer overshoot len %zu offset %zu",
+					tfe_dump_args->buf_len, tfe_dump_args->offset);
+				rc = -ENOSPC;
+				break;
+			}
+
+			min_len = sizeof(struct cam_common_hw_dump_header) +
+				CAM_TFE_MGR_DUMP_STREAM_INFO_NUM_WORDS * sizeof(int32_t);
+			remain_len = tfe_dump_args->buf_len - tfe_dump_args->offset;
+			if (remain_len < min_len) {
+				CAM_WARN(CAM_ISP,
+					"TFE stream info: Dump buffer exhaust remain %zu min %zu",
+					remain_len, min_len);
+				rc = -ENOSPC;
+				break;
+			}
+
 			rc = cam_common_user_dump_helper(
 					(void *)(isp_hw_cmd_args->cmd_data),
 					cam_tfe_mgr_user_dump_stream_info, ctx,
