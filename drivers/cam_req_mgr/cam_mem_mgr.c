@@ -325,6 +325,7 @@ int cam_mem_put_cpu_buf(int32_t buf_handle)
 {
 	int rc = 0;
 	int idx;
+	bool do_end_access = false;
 	struct dma_buf *dmabuf = NULL;
 
 	if (!atomic_read(&cam_mem_mgr_refcnt)) {
@@ -363,15 +364,20 @@ int cam_mem_put_cpu_buf(int32_t buf_handle)
 
 	if ((tbl.bufq[idx].flags & CAM_MEM_FLAG_KMD_ACCESS) &&
 		(tbl.bufq[idx].kmdvaddr)) {
-		rc = dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
-		if (rc)
-			CAM_ERR(CAM_MEM, "dma begin access failed rc=%d", rc);
+		do_end_access = true;
 	} else {
 		CAM_ERR(CAM_MEM, "Invalid buf flag");
 		rc = -EINVAL;
 	}
 end:
-    spin_unlock(&tbl.bufq[idx].idx_lock);
+	spin_unlock(&tbl.bufq[idx].idx_lock);
+
+	if (do_end_access) {
+		rc = dma_buf_end_cpu_access(dmabuf, DMA_BIDIRECTIONAL);
+		if (rc)
+			CAM_ERR(CAM_MEM, "dma end access failed rc=%d", rc);
+	}
+
 	mutex_unlock(&tbl.bufq[idx].q_lock);
 	return rc;
 }
