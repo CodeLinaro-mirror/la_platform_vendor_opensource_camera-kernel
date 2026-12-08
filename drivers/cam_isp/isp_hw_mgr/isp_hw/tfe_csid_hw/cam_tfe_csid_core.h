@@ -419,6 +419,7 @@ struct cam_csid_evt_payload {
  * @ppi_hw_intf               interface to ppi hardware
  * @ppi_enabled               flag to specify if the hardware has ppi bridge
  *                            or not
+ * @tpg_rx_off                CSI2 RX was turned off at TPG stop; restored in start
  * @prev_boot_timestamp       previous frame bootime stamp
  * @prev_qtimer_ts            previous frame qtimer csid timestamp
  *
@@ -453,6 +454,7 @@ struct cam_tfe_csid_hw {
 	void                               *event_cb_priv;
 	struct cam_hw_intf                 *ppi_hw_intf[CAM_CSID_PPI_HW_MAX];
 	bool                                ppi_enable;
+	bool                                tpg_rx_off;
 	uint64_t                            prev_boot_timestamp;
 	uint64_t                            prev_qtimer_ts;
 };

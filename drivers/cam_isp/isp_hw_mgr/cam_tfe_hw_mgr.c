@@ -455,10 +455,10 @@ err:
 	return rc;
 }
 
-static void cam_tfe_hw_mgr_stop_hw_res(
+static int cam_tfe_hw_mgr_stop_hw_res(
 	struct cam_isp_hw_mgr_res   *isp_hw_res)
 {
-	int i;
+	int i, rc = 0, stop_rc;
 	struct cam_hw_intf      *hw_intf;
 	uint32_t dummy_args;
 
@@ -471,12 +471,22 @@ static void cam_tfe_hw_mgr_stop_hw_res(
 			CAM_ISP_RESOURCE_STATE_STREAMING)
 			continue;
 
-		if (hw_intf->hw_ops.stop)
-			hw_intf->hw_ops.stop(hw_intf->hw_priv,
+		if (hw_intf->hw_ops.stop) {
+			stop_rc = hw_intf->hw_ops.stop(hw_intf->hw_priv,
 				isp_hw_res->hw_res[i],
 				sizeof(struct cam_isp_resource_node));
-		else
+		} else {
 			CAM_ERR(CAM_ISP, "stop null");
+			stop_rc = -EINVAL;
+		}
+		if (stop_rc) {
+			CAM_ERR(CAM_ISP,
+				"[TPG_STOP_TRACE] RES_STOP_FAIL hw:%u type:%u res:%u rc:%d",
+				hw_intf->hw_idx, (unsigned int)isp_hw_res->res_type,
+				isp_hw_res->res_id, stop_rc);
+			if (!rc)
+				rc = stop_rc;
+		}
 		if (hw_intf->hw_ops.process_cmd &&
 			isp_hw_res->res_type == CAM_ISP_RESOURCE_TFE_OUT) {
 			hw_intf->hw_ops.process_cmd(hw_intf->hw_priv,
@@ -484,6 +494,7 @@ static void cam_tfe_hw_mgr_stop_hw_res(
 				&dummy_args, sizeof(dummy_args));
 		}
 	}
+	return rc;
 }
 
 static void cam_tfe_hw_mgr_deinit_hw_res(
@@ -3024,6 +3035,35 @@ static int cam_tfe_mgr_pause_hw(struct cam_tfe_hw_mgr_ctx *ctx)
 	return cam_tfe_mgr_bw_control(ctx, CAM_TFE_BW_CONTROL_EXCLUDE);
 }
 
+/*
+ * With a TPG source, disable the CSID CSI2 RX after the CSID path halt and
+ * before the TPG is stopped, so the receiver does not see the generator
+ * going away. Failures are logged only; the stop sequence continues.
+ */
+static void cam_tfe_mgr_tpg_rx_off(struct cam_tfe_hw_mgr_ctx *ctx)
+{
+	struct cam_isp_hw_mgr_res *hw_mgr_res;
+	struct cam_hw_intf        *hw_intf;
+	uint32_t i;
+	int rc;
+
+	list_for_each_entry(hw_mgr_res, &ctx->res_list_tfe_csid, list) {
+		for (i = 0; i < CAM_ISP_HW_SPLIT_MAX; i++) {
+			if (!hw_mgr_res->hw_res[i])
+				continue;
+			hw_intf = hw_mgr_res->hw_res[i]->hw_intf;
+			if (!hw_intf || !hw_intf->hw_ops.process_cmd)
+				continue;
+			rc = hw_intf->hw_ops.process_cmd(hw_intf->hw_priv,
+				CAM_ISP_HW_CMD_CSID_TPG_RX_OFF, NULL, 0);
+			if (rc)
+				CAM_WARN(CAM_ISP,
+					"[TPG_STOP_TRACE] RX_OFF_FAIL ctx:%u csid:%u rc:%d",
+					ctx->ctx_index, hw_intf->hw_idx, rc);
+		}
+	}
+}
+
 /* entry function: stop_hw */
 static int cam_tfe_mgr_stop_hw(void *hw_mgr_priv, void *stop_hw_args)
 {
@@ -3034,6 +3074,7 @@ static int cam_tfe_mgr_stop_hw(void *hw_mgr_priv, void *stop_hw_args)
 	struct cam_tfe_hw_mgr_ctx        *ctx;
 	enum cam_tfe_csid_halt_cmd        csid_halt_type;
 	uint32_t                          i, master_base_idx = 0;
+	int stop_rc;
 
 	if (!hw_mgr_priv || !stop_hw_args) {
 		CAM_ERR(CAM_ISP, "Invalid arguments");
@@ -3048,6 +3089,8 @@ static int cam_tfe_mgr_stop_hw(void *hw_mgr_priv, void *stop_hw_args)
 
 	CAM_DBG(CAM_ISP, " Enter...ctx id:%d", ctx->ctx_index);
 	stop_isp = (struct cam_isp_stop_args    *)stop_args->args;
+	if (!stop_isp)
+		return -EINVAL;
 
 	/* Set the csid halt command */
 	if (stop_isp->hw_stop_cmd == CAM_ISP_HW_STOP_AT_FRAME_BOUNDARY)
@@ -3087,7 +3130,7 @@ static int cam_tfe_mgr_stop_hw(void *hw_mgr_priv, void *stop_hw_args)
 	CAM_DBG(CAM_ISP, "Stopping master CSID idx %d", master_base_idx);
 
 	/* Stop the master CSID path first */
-	cam_tfe_mgr_csid_stop_hw(ctx, &ctx->res_list_tfe_csid,
+	rc = cam_tfe_mgr_csid_stop_hw(ctx, &ctx->res_list_tfe_csid,
 		master_base_idx, csid_halt_type);
 
 	/* stop rest of the CSID paths  */
@@ -3097,21 +3140,59 @@ static int cam_tfe_mgr_stop_hw(void *hw_mgr_priv, void *stop_hw_args)
 		CAM_DBG(CAM_ISP, "Stopping CSID idx %d i %d master %d",
 			ctx->base[i].idx, i, master_base_idx);
 
-		cam_tfe_mgr_csid_stop_hw(ctx, &ctx->res_list_tfe_csid,
+		stop_rc = cam_tfe_mgr_csid_stop_hw(ctx, &ctx->res_list_tfe_csid,
 			ctx->base[i].idx, csid_halt_type);
+		if (!rc)
+			rc = stop_rc;
+	}
+
+	/* Stop this context's producer as soon as CSID halt has completed.
+	 * On halt failure, stop the producer as best-effort cleanup and keep
+	 * the original error. Do not return with the TPG/TFE still running.
+	 */
+	if (rc)
+		CAM_ERR(CAM_ISP,
+			"[TPG_STOP_TRACE] CSID_HALT_FAIL ctx:%u rc:%d; continuing cleanup",
+			ctx->ctx_index, rc);
+	if (ctx->is_tpg) {
+		struct cam_isp_resource_node *tpg_res =
+			ctx->res_list_tpg.hw_res[0];
+
+		cam_tfe_mgr_tpg_rx_off(ctx);
+
+		CAM_INFO(CAM_ISP,
+			"[TPG_STOP_TRACE] TPG_STOP_BEGIN boot_ns:%llu ctx:%u halt_rc:%d",
+			(unsigned long long)ktime_get_boottime_ns(),
+			ctx->ctx_index, rc);
+		if (!tpg_res || !tpg_res->hw_intf)
+			stop_rc = -EINVAL;
+		else
+			stop_rc = cam_tfe_hw_mgr_stop_hw_res(
+				&ctx->res_list_tpg);
+		CAM_INFO(CAM_ISP,
+			"[TPG_STOP_TRACE] TPG_STOP_END boot_ns:%llu ctx:%u rc:%d",
+			(unsigned long long)ktime_get_boottime_ns(),
+			ctx->ctx_index, stop_rc);
+		if (!rc)
+			rc = stop_rc;
 	}
 
 	CAM_DBG(CAM_ISP, "Going to stop TFE Out");
 
 	/* TFE out resources */
-	for (i = 0; i < CAM_TFE_HW_OUT_RES_MAX; i++)
-		cam_tfe_hw_mgr_stop_hw_res(&ctx->res_list_tfe_out[i]);
+	for (i = 0; i < CAM_TFE_HW_OUT_RES_MAX; i++) {
+		stop_rc = cam_tfe_hw_mgr_stop_hw_res(&ctx->res_list_tfe_out[i]);
+		if (!rc)
+			rc = stop_rc;
+	}
 
 	CAM_DBG(CAM_ISP, "Going to stop TFE IN");
 
 	/* TFE in resources */
 	list_for_each_entry(hw_mgr_res, &ctx->res_list_tfe_in, list) {
-		cam_tfe_hw_mgr_stop_hw_res(hw_mgr_res);
+		stop_rc = cam_tfe_hw_mgr_stop_hw_res(hw_mgr_res);
+		if (!rc)
+			rc = stop_rc;
 	}
 
 	cam_tasklet_stop(ctx->common.tasklet_info);
@@ -3121,19 +3202,25 @@ static int cam_tfe_mgr_stop_hw(void *hw_mgr_priv, void *stop_hw_args)
 	wait_for_completion_timeout(&ctx->config_done_complete,
 		msecs_to_jiffies(5));
 
-	if (ctx->is_tpg)
-		cam_tfe_hw_mgr_stop_hw_res(&ctx->res_list_tpg);
-
 	if (stop_isp->stop_only)
 		goto end;
 
-	if (cam_cdm_stream_off(ctx->cdm_handle))
+	stop_rc = cam_cdm_stream_off(ctx->cdm_handle);
+	if (stop_rc) {
 		CAM_ERR(CAM_ISP, "CDM stream off failed %d", ctx->cdm_handle);
+		if (!rc)
+			rc = stop_rc;
+	}
 
 	cam_tfe_hw_mgr_deinit_hw(ctx);
 
-	CAM_DBG(CAM_ISP,
-		"Stop success for ctx id:%d rc :%d", ctx->ctx_index, rc);
+	if (rc)
+		CAM_ERR(CAM_ISP,
+			"[TPG_STOP_TRACE] STOP_CLEANUP_WITH_ERROR ctx:%u rc:%d",
+			ctx->ctx_index, rc);
+	else
+		CAM_DBG(CAM_ISP,
+			"Stop success for ctx id:%d rc :%d", ctx->ctx_index, rc);
 
 	mutex_lock(&g_tfe_hw_mgr.ctx_mutex);
 	atomic_dec_return(&g_tfe_hw_mgr.active_ctx_cnt);
