@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
  * Copyright (c) 2017-2020, The Linux Foundation. All rights reserved.
- * Copyright (c) 2022-2023,2025, Qualcomm Innovation Center, Inc. All rights reserved.
+ * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 
 #ifndef _CAM_DEBUG_UTIL_H_
@@ -64,6 +64,7 @@ enum cam_debug_module_id {
 	CAM_SENSOR_UTIL,         /* bit 36 */
 	CAM_SYNX,                /* bit 37 */
 	CAM_IO_DUMP,             /* bit 38 */
+	CAM_LENS_DRIVER,         /* bit 39 */
 	CAM_DBG_MOD_MAX
 };
 
@@ -126,6 +127,7 @@ __builtin_choose_expr(((module_id) == CAM_SENSOR_UTIL), "CAM-SENSOR-UTIL",      
 __builtin_choose_expr(((module_id) == CAM_SYNX), "CAM-SYNX",                \
 __builtin_choose_expr(((module_id) == CAM_IO_DUMP), "CAM-IO-DUMP",          \
 __builtin_choose_expr(((module_id) == CAM_IO_DUMP), "CAM_IR_LED",          \
+__builtin_choose_expr(((module_id) == CAM_LENS_DRIVER), "CAM_LENS_DRIVER",    \
 "CAMERA"))))))))))))))))))))))))))))))))))))))
 
 enum cam_log_print_type {
